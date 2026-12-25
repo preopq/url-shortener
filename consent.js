@@ -1,0 +1,22 @@
+/* SnipLink cookie consent */
+(function () {
+  try {
+    if (localStorage.getItem("sniplink-cookie-consent")) return;
+  } catch (e) { return; }
+  var bar = document.createElement("div");
+  bar.setAttribute("role", "dialog");
+  bar.setAttribute("aria-label", "Cookie consent");
+  bar.style.cssText = "position:fixed;left:12px;right:12px;bottom:12px;z-index:9999;max-width:720px;margin:0 auto;background:#123a54;color:#fff;border-radius:16px;padding:16px 18px;box-shadow:0 16px 40px rgba(0,0,0,.28);font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif";
+  bar.innerHTML =
+    '<p style="margin:0 0 12px;line-height:1.55;font-size:.95rem">🍪 We use cookies to keep you signed in, remember your preferences and understand how SnipLink is used. Read our <a href="/privacy" style="color:#7ec8e3;font-weight:700">Privacy Policy</a>.</p>' +
+    '<div style="display:flex;gap:10px;flex-wrap:wrap">' +
+    '<button id="cc-accept" style="flex:1;min-height:44px;border:0;border-radius:11px;background:#d9a05b;color:#fff;font-weight:800;cursor:pointer;font:inherit">Accept cookies</button>' +
+    '<button id="cc-decline" style="flex:1;min-height:44px;border:1.5px solid #7ec8e3;border-radius:11px;background:transparent;color:#fff;font-weight:700;cursor:pointer;font:inherit">Decline</button></div>';
+  document.body.appendChild(bar);
+  function choose(v) {
+    try { localStorage.setItem("sniplink-cookie-consent", v); } catch (e) {}
+    bar.remove();
+  }
+  document.getElementById("cc-accept").addEventListener("click", function () { choose("accepted"); });
+  document.getElementById("cc-decline").addEventListener("click", function () { choose("declined"); });
+})();

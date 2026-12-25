@@ -63,69 +63,187 @@ async function googleButton() {
 }
 
 // ---------- home ----------
+function recentLinks() {
+  try { return JSON.parse(localStorage.getItem("sniplink-recent") || "[]"); } catch { return []; }
+}
+function saveRecent(link, url) {
+  const list = [{ shortUrl: link.shortUrl, url, at: Date.now() },
+    ...recentLinks().filter((r) => r.shortUrl !== link.shortUrl)].slice(0, 5);
+  try { localStorage.setItem("sniplink-recent", JSON.stringify(list)); } catch {}
+  renderRecent();
+}
+function renderRecent() {
+  const el = document.getElementById("recent-links");
+  if (!el) return;
+  const list = recentLinks();
+  el.innerHTML = list.length ? `<h3>Your recent links</h3>` + list.map((r) => `
+    <div class="row-between" style="padding:8px 0;border-bottom:1px solid var(--line)">
+      <span style="min-width:0"><a href="${esc(r.shortUrl)}" target="_blank" rel="noopener"><strong>${esc(r.shortUrl.replace(/^https?:\/\//, ""))}</strong></a>
+      <span class="hint" style="display:block;word-break:break-all">${esc(r.url)}</span></span>
+      <button type="button" class="small copy-recent" data-url="${esc(r.shortUrl)}">Copy</button>
+    </div>`).join("") : "";
+  el.querySelectorAll(".copy-recent").forEach((b) => b.addEventListener("click", () => {
+    navigator.clipboard.writeText(b.dataset.url).catch(() => {});
+    b.textContent = "Copied ✓";
+  }));
+}
+
 function viewHome() {
   app.innerHTML = `
   <section class="hero">
-    <h1>Short links. Smart redirects.<br>Real analytics.</h1>
-    <p>Paste a long URL and get a short link in seconds. Send each country to a
-       different page, protect links with passwords, and see exactly who clicked —
-       where, when and from what.</p>
+    <h1>Create short, memorable links<br>in seconds</h1>
+    <p>SnipLink turns long URLs into clean short links with geo redirects,
+       click analytics, QR codes and password protection — free to start.</p>
   </section>
-  <section class="card">
+
+  <section class="card" aria-label="URL shortener">
     <form id="guest-form">
-      <div class="shorten-row">
-        <input id="guest-url" type="url" inputmode="url" required
-          placeholder="Paste your long URL here…">
-        <button class="primary big" type="submit">Shorten</button>
+      <label for="guest-url">Enter a long URL to shorten</label>
+      <input id="guest-url" type="url" inputmode="url" required
+        placeholder="https://example.com/your/very/long/page?with=tracking">
+      <label for="guest-alias">Custom alias <span class="optional">(optional${isPremium() ? "" : " · ⭐ Premium"})</span></label>
+      <div class="alias-row">
+        <span class="alias-prefix">sniplink.xyz/</span>
+        <input id="guest-alias" type="text" pattern="[A-Za-z0-9][A-Za-z0-9_-]{1,39}"
+          placeholder="my-link" autocomplete="off">
       </div>
+      <p style="margin-top:16px"><button class="primary big" type="submit" style="width:100%">Shorten URL</button></p>
       <p class="hint">${me
         ? "This link will be saved to your account."
-        : 'Free forever, no account needed. <a href="#/signup">Create a free account</a> to keep your links and see click counts.'}</p>
+        : 'No account needed. <a href="#/signup">Create a free account</a> to keep your links, see click counts and unlock Premium features.'}</p>
       <div id="guest-result"></div>
     </form>
+    <div id="recent-links" style="margin-top:14px"></div>
   </section>
-  <section id="features" class="grid">
+
+  <section class="stats-grid" aria-label="Why SnipLink">
+    <div class="stat"><div class="num">25</div><div class="lbl">free links / month</div></div>
+    <div class="stat"><div class="num">🌍</div><div class="lbl">geo redirects by city</div></div>
+    <div class="stat"><div class="num">₦5,000</div><div class="lbl">Premium / month</div></div>
+    <div class="stat"><div class="num">10s</div><div class="lbl">to your first link</div></div>
+  </section>
+
+  <section class="card">
+    <h2 style="text-align:center">How it works</h2>
+    <div class="grid" style="margin-bottom:0">
+      <div class="feature"><div class="icon">1️⃣</div><h3>Paste your URL</h3>
+        <p>Drop in any long link — product page, form, video or WhatsApp chat.</p></div>
+      <div class="feature"><div class="icon">2️⃣</div><h3>Customise it</h3>
+        <p>Pick a memorable alias, add geo rules, a password or an expiry date.</p></div>
+      <div class="feature"><div class="icon">3️⃣</div><h3>Share &amp; track</h3>
+        <p>Post it anywhere and watch clicks by country, referrer and device.</p></div>
+    </div>
+  </section>
+
+  <section id="features">
+    <h2 style="text-align:center;margin-top:34px">Everything a link can do</h2>
+    <div class="grid">
     ${[
       ["🌍", "Geo redirects", "One link, different destination per country, region or city. Nigeria sees the Naira page, Ghana sees the Cedi page."],
       ["📊", "Click analytics", "Country, city, referrer, UTM campaign, device and browser for every click — know which ad actually worked."],
-      ["✏️", "Custom aliases", "yourbrand.link/promo instead of random characters. Memorable, trustworthy, clickable."],
+      ["✏️", "Custom aliases", "sniplink.xyz/promo instead of random characters. Memorable, trustworthy, clickable."],
       ["🔒", "Password & expiry", "Lock sensitive links behind a password, set expiry dates and click limits for campaigns."],
       ["📱", "QR codes", "Turn any short link into a printable QR code for flyers, packaging and events."],
       ["⚡", "Bulk & API", "Shorten 100 links at once, or automate everything with API keys from your own tools."],
     ].map(([icon, title, text]) => `
       <div class="feature"><div class="icon">${icon}</div><h3>${title}</h3><p>${text}</p></div>`).join("")}
+    </div>
   </section>
+
+  <section class="card">
+    <h2 style="text-align:center">Built for how you share</h2>
+    <div class="tabs" role="tablist" style="justify-content:center">
+      ${["WhatsApp", "Instagram", "Business", "Creators"].map((t, i) =>
+        `<button type="button" class="use-tab${i === 0 ? " active" : ""}" data-tab="${t}">${t}</button>`).join("")}
+    </div>
+    <p id="use-text" style="text-align:center;line-height:1.65;max-width:640px;margin:0 auto"></p>
+  </section>
+
+  <section class="card">
+    <h2 style="text-align:center">SnipLink vs the old guard</h2>
+    <table>
+      <tr><th>Feature</th><th>SnipLink</th><th>TinyURL</th><th>Bitly</th></tr>
+      <tr><td>Free links</td><td>25 / month</td><td>Basic</td><td>Limited</td></tr>
+      <tr><td>Geo redirects</td><td>✅ City-level</td><td>❌</td><td>Paid tiers</td></tr>
+      <tr><td>Full analytics</td><td>✅ Premium</td><td>Limited</td><td>Paid tiers</td></tr>
+      <tr><td>QR codes &amp; passwords</td><td>✅ Premium</td><td>❌</td><td>Paid tiers</td></tr>
+      <tr><td>Naira pricing</td><td>✅ ₦5,000/mo</td><td>❌</td><td>❌</td></tr>
+    </table>
+    <p class="hint" style="text-align:center">Read the full comparison on our
+      <a href="https://blog.sniplink.xyz/sniplink-vs-tinyurl-bitly">blog</a>.</p>
+  </section>
+
+  <section class="card">
+    <h2 style="text-align:center">Frequently asked questions</h2>
+    ${[
+      ["Is SnipLink free?", "Yes. The free plan shortens 25 links a month with click counts, and links never expire. Premium unlocks custom aliases, geo redirects, full analytics, QR codes, passwords, bulk shortening and API access."],
+      ["Do short links expire?", "No — links never expire unless you set an expiry date or click limit yourself (Premium)."],
+      ["Can I track who clicks?", "Free accounts see click counts. Premium shows country, region, city, referrer, UTM tags, device, browser, unique visitors and daily trends. Raw IP addresses are never stored."],
+      ["What is a geo redirect?", "One short link that sends visitors to different pages by location — city, region, country or continent — with a default for everyone else."],
+      ["How do I pay for Premium?", "By card in USD via Stripe ($9/month) or in Naira via Paystack (₦5,000/month), with yearly discounts."],
+    ].map(([q, a]) => `<details style="border-bottom:1px solid var(--line);padding:12px 0">
+      <summary style="font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:center">${q}</summary>
+      <p class="hint" style="font-size:1rem">${a}</p></details>`).join("")}
+  </section>
+
   <section class="card" style="text-align:center">
     <h2>Start free. Upgrade when you grow.</h2>
-    <p class="hint">Free plan shortens links with click counts. Premium unlocks geo redirects,
-       full analytics, QR codes, passwords, bulk shortening and API access.</p>
-    <p><a class="button-like gold" href="#/pricing">See plans & pricing</a></p>
+    <p class="hint">Join creators and businesses shortening smarter with SnipLink.</p>
+    <p><a class="button-like gold big" href="#/signup">Create free account</a>
+       <a class="button-like big" href="#/pricing">See plans &amp; pricing</a></p>
   </section>`;
+
+  const useText = {
+    WhatsApp: "Clean, trustworthy links for broadcasts and status — a different alias per message, with clicks by city so you know which broadcast sold.",
+    Instagram: "One memorable bio link, dedicated aliases for stories and reels, and referrer analytics that show what actually drives traffic.",
+    Business: "QR codes for packaging and flyers, geo redirects to the nearest branch, and password links for client documents.",
+    Creators: "Speakable aliases for video, expiring links for limited drops, and daily click charts after every post.",
+  };
+  const useEl = document.getElementById("use-text");
+  useEl.textContent = useText.WhatsApp;
+  document.querySelectorAll(".use-tab").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll(".use-tab").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    useEl.textContent = useText[b.dataset.tab];
+  }));
+  renderRecent();
 
   document.getElementById("guest-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const out = document.getElementById("guest-result");
     const url = document.getElementById("guest-url").value.trim();
+    const alias = document.getElementById("guest-alias").value.trim().toLowerCase();
+    if (alias && !isPremium()) {
+      out.innerHTML = `<div class="upsell">⭐ Custom aliases are a Premium feature.
+        <a href="#/pricing">Upgrade to claim sniplink.xyz/${esc(alias)}</a> — or clear the alias to shorten free.</div>`;
+      return;
+    }
     out.innerHTML = "<p class='hint'>Shortening…</p>";
     try {
+      const body = alias ? { url, alias } : { url };
       const data = me
-        ? await api("/api/links", { method: "POST", body: { url } })
-        : await api("/api/guest/shorten", { method: "POST", body: { url } });
+        ? await api("/api/links", { method: "POST", body })
+        : await api("/api/guest/shorten", { method: "POST", body });
       const link = data.link;
       out.innerHTML = `<div class="result">
         <div>Your short link:</div>
         <a href="${esc(link.shortUrl)}" target="_blank" rel="noopener">${esc(link.shortUrl)}</a>
         <div class="actions" style="margin-top:10px">
           <button type="button" id="copy-btn">Copy</button>
+          <button type="button" id="share-btn">Share</button>
           ${me ? '<a class="button-like" href="#/dashboard">Manage in dashboard</a>'
                : '<a class="button-like" href="#/signup">Save links with a free account</a>'}
         </div></div>`;
+      saveRecent(link, url);
       document.getElementById("copy-btn").addEventListener("click", (ev) => {
         navigator.clipboard.writeText(link.shortUrl).catch(() => {});
         ev.target.textContent = "Copied ✓";
       });
+      document.getElementById("share-btn").addEventListener("click", async () => {
+        if (navigator.share) { try { await navigator.share({ url: link.shortUrl }); } catch {} }
+        else { navigator.clipboard.writeText(link.shortUrl).catch(() => {}); }
+      });
     } catch (err) {
-      // Static hosting (GitHub Pages): fall back to an instant encoded link.
       if (err.status === 404 || err instanceof TypeError) {
         const payload = btoa(unescape(encodeURIComponent(
           JSON.stringify({ u: url.startsWith("http") ? url : "https://" + url }))))

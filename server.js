@@ -1001,7 +1001,7 @@ const server = http.createServer(async (req, res) => {
       "/favicon-32.png": "favicon-32.png", "/favicon.ico": "favicon-32.png",
       "/apple-touch-icon.png": "apple-touch-icon.png",
       "/icon-192.png": "icon-192.png", "/og-image.png": "og-image.png",
-      "/site.webmanifest": "site.webmanifest" };
+      "/site.webmanifest": "site.webmanifest", "/consent.js": "consent.js" };
     if (staticFiles[pathname] && method === "GET") {
       const file = path.join(ROOT, staticFiles[pathname]);
       res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "text/plain",
