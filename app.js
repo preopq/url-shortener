@@ -476,21 +476,21 @@ async function viewCheckoutSuccess(params) {
 }
 
 // ---------- dashboard ----------
-function geoRuleRow() {
+function geoRuleRow(rule = {}) {
   const row = document.createElement("div");
   row.className = "geo-rule";
   row.innerHTML = `
-    <input class="geo-country" placeholder="NG" maxlength="2" style="text-transform:uppercase">
-    <input class="geo-region" placeholder="Region (optional)">
-    <input class="geo-city" placeholder="City (optional)">
-    <input class="geo-url" placeholder="Destination URL for this geo">
+    <input class="geo-country" placeholder="NG" maxlength="2" style="text-transform:uppercase" value="${esc(rule.country || "")}">
+    <input class="geo-region" placeholder="Region (optional)" value="${esc(rule.region || "")}">
+    <input class="geo-city" placeholder="City (optional)" value="${esc(rule.city || "")}">
+    <input class="geo-url" placeholder="Destination URL for this geo" value="${esc(rule.url || "")}">
     <button type="button" class="small">Remove</button>`;
   row.querySelector("button").addEventListener("click", () => row.remove());
   return row;
 }
-function collectGeoRules() {
+function collectGeoRules(scope) {
   const rules = [];
-  for (const row of document.querySelectorAll(".geo-rule")) {
+  for (const row of (scope || document).querySelectorAll(".geo-rule")) {
     const country = row.querySelector(".geo-country").value.trim().toUpperCase();
     const region = row.querySelector(".geo-region").value.trim();
     const city = row.querySelector(".geo-city").value.trim();
@@ -740,19 +740,42 @@ function toggleEdit(alias, links) {
   row.hidden = false; row.dataset.mode = "edit";
   row.firstElementChild.innerHTML = `
     <form id="edit-${alias}">
-      <label>Destination URL</label>
+      <label>Destination URL (default for everyone else)</label>
       <input name="url" value="${esc(link.url)}" required>
       <label>Title</label>
       <input name="title" value="${esc(link.title || "")}">
+      <fieldset class="geo-box">
+        <legend>🌍 Geo redirects</legend>
+        <p class="hint">Send visitors from a country, region or city to a different
+          destination. Most specific match wins: city → region → country → default.</p>
+        <div id="edit-geo-${alias}"></div>
+        <button type="button" class="small" id="edit-add-geo-${alias}">+ Add geo rule</button>
+      </fieldset>
+      <label>Password <span class="optional">(leave blank to keep, type REMOVE to clear)</span></label>
+      <input name="password" placeholder="${link.hasPassword ? "Currently password protected" : "No password"}">
+      <label>Expiry date <span class="optional">(optional)</span></label>
+      <input name="expiresAt" type="date" value="${link.expiresAt ? new Date(link.expiresAt).toISOString().slice(0, 10) : ""}">
+      <label>Click limit <span class="optional">(optional)</span></label>
+      <input name="clickLimit" type="number" min="1" value="${link.clickLimit || ""}">
       <div id="edit-msg-${alias}"></div>
       <button class="primary" style="margin-top:14px">Save changes</button>
     </form>`;
+  const geoBox = document.getElementById(`edit-geo-${alias}`);
+  (link.geoRedirects || []).forEach((g) => geoBox.appendChild(geoRuleRow(g)));
+  document.getElementById(`edit-add-geo-${alias}`).addEventListener("click", () =>
+    geoBox.appendChild(geoRuleRow()));
   document.getElementById(`edit-${alias}`).addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
+    const body = { url: fd.get("url"), title: fd.get("title"),
+      geoRedirects: collectGeoRules(geoBox),
+      expiresAt: fd.get("expiresAt") || null,
+      clickLimit: fd.get("clickLimit") ? Number(fd.get("clickLimit")) : null };
+    const pw = fd.get("password");
+    if (pw === "REMOVE") body.password = "";
+    else if (pw) body.password = pw;
     try {
-      await api(`/api/my/links/${alias}`, { method: "PATCH",
-        body: { url: fd.get("url"), title: fd.get("title") } });
+      await api(`/api/my/links/${alias}`, { method: "PATCH", body });
       loadMyLinks();
     } catch (err) {
       document.getElementById(`edit-msg-${alias}`).innerHTML = errorBox(err.message);
@@ -961,8 +984,8 @@ async function viewAdmin() {
           <input id="ae-expiry" type="date" value="${l.expiresAt ? new Date(l.expiresAt).toISOString().slice(0, 10) : ""}">
           <label>Click limit <span class="optional">(optional)</span></label>
           <input id="ae-limit" type="number" min="1" value="${l.clickLimit || ""}">
-          <label>Geo redirects <span class="optional">(one per line: NG=https://… or city:Lagos=https://…)</span></label>
-          <textarea id="ae-geo" rows="3" placeholder="NG=https://example.ng&#10;GH=https://example.com.gh">${esc((l.geoRedirects || []).map((g) => `${g.type === "country" ? g.value : g.type + ":" + g.value}=${g.url}`).join("\n"))}</textarea>
+          <label>Geo redirects <span class="optional">(one per line: NG=https://… or NG/Lagos State/Lagos=https://…)</span></label>
+          <textarea id="ae-geo" rows="3" placeholder="NG=https://example.ng&#10;GH=https://example.com.gh">${esc((l.geoRedirects || []).map((g) => `${[g.country, g.region, g.city].filter(Boolean).join("/")}=${g.url}`).join("\n"))}</textarea>
           <div class="actions" style="margin-top:14px">
             <button class="primary" type="submit">Save changes</button>
             <button type="button" class="danger" id="ae-delete">Delete link</button>
@@ -985,8 +1008,11 @@ async function viewAdmin() {
           .map((line) => {
             const i = line.indexOf("=");
             const key = line.slice(0, i).trim(), url = line.slice(i + 1).trim();
-            if (key.includes(":")) { const [type, value] = key.split(":"); return { type: type.trim(), value: value.trim(), url }; }
-            return { type: "country", value: key.toUpperCase(), url };
+            const [country, region, city] = key.split("/").map((x) => x && x.trim());
+            const rule = { country: (country || "").toUpperCase(), url };
+            if (region) rule.region = region;
+            if (city) rule.city = city;
+            return rule;
           });
         const pw = document.getElementById("ae-password").value;
         const body = {

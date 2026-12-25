@@ -139,6 +139,21 @@ async function call(base, method, urlPath, body, headers = {}) {
     assert.equal(stats.json.byReferrer[0].value, "www.instagram.com");
     assert.ok(!JSON.stringify(stats.json).includes("127.0.0.1"));
 
+    // editing an existing link's geo redirects
+    const geoEdit = await call(base, "PATCH", "/api/my/links/promo", {
+      geoRedirects: [{ country: "ZA", url: "https://example.com/south-africa" }] });
+    assert.equal(geoEdit.status, 200);
+    assert.equal(geoEdit.json.link.geoRedirects.length, 1);
+    const zaHit = await call(base, "GET", "/promo", null, { "CF-IPCountry": "ZA" });
+    assert.equal(zaHit.headers.get("location"), "https://example.com/south-africa");
+    const ngHit = await call(base, "GET", "/promo", null, { "CF-IPCountry": "NG" });
+    assert.equal(ngHit.headers.get("location"), "https://example.com/global");
+    // restore original geo rules for later admin tests
+    await call(base, "PATCH", "/api/my/links/promo", {
+      geoRedirects: { NG: "https://example.com/nigeria",
+        "NG/Lagos": "https://example.com/lagos",
+        GH: "https://example.com/ghana" } });
+
     // password link + unlock
     const locked = await call(base, "POST", "/api/links",
       { url: "https://example.com/secret", alias: "secret1", password: "open123" });
