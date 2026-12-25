@@ -1,0 +1,103 @@
+:root {
+  --sky: #7ec8e3;
+  --sky-dark: #1b4f72;
+  --carton: #d9b48a;
+  --carton-light: #f6ead9;
+  --ink: #17303f;
+  --muted: #5b7180;
+  --card: #ffffff;
+  --line: #dce8ee;
+  --error: #b3261e;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--ink);
+  background: linear-gradient(160deg, #dff2fa 0%, var(--carton-light) 100%);
+  min-height: 100vh;
+}
+.wrap { max-width: 760px; margin: 0 auto; padding: 40px 18px 56px; }
+header { text-align: center; margin-bottom: 28px; }
+.logo { font-size: 2.4rem; font-weight: 800; color: var(--sky-dark); letter-spacing: -.02em; }
+.tag { color: var(--muted); line-height: 1.55; }
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 26px;
+  margin-bottom: 20px;
+  box-shadow: 0 12px 32px rgba(27, 79, 114, .10);
+}
+h1 { margin: 0 0 18px; font-size: 1.45rem; }
+h2 { margin: 0 0 14px; font-size: 1.15rem; }
+label { display: block; font-weight: 650; margin: 16px 0 7px; }
+.optional, .hint { color: var(--muted); font-weight: 400; }
+.hint { font-size: .9rem; line-height: 1.45; margin: 7px 0 0; }
+input, textarea {
+  width: 100%;
+  padding: 13px 14px;
+  border: 1.5px solid var(--line);
+  border-radius: 11px;
+  font: inherit;
+  background: #fbfdff;
+}
+input:focus, textarea:focus { outline: 3px solid rgba(126, 200, 227, .45); border-color: var(--sky); }
+.alias-row { display: flex; align-items: stretch; }
+.prefix {
+  display: flex; align-items: center;
+  padding: 0 12px;
+  background: var(--carton-light);
+  border: 1.5px solid var(--line); border-right: 0;
+  border-radius: 11px 0 0 11px;
+  color: var(--muted); font-size: .92rem;
+  max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.alias-row input { border-radius: 0 11px 11px 0; }
+button, .button-like {
+  font: inherit; font-weight: 650;
+  border: 1.5px solid var(--sky-dark);
+  background: #fff; color: var(--sky-dark);
+  padding: 10px 16px; border-radius: 11px;
+  cursor: pointer; display: inline-block;
+}
+button:hover, .button-like:hover { background: #eaf6fc; }
+.primary {
+  width: 100%; margin-top: 20px; padding: 14px;
+  background: var(--sky-dark); color: #fff; font-size: 1.02rem;
+}
+.primary:hover { background: #15405d; }
+.error { color: var(--error); font-weight: 600; }
+#result { margin-top: 26px; border-top: 1px solid var(--line); padding-top: 20px; }
+.result-row {
+  display: flex; gap: 14px; justify-content: space-between; align-items: flex-start;
+  background: #f4fbfe; border: 1px solid var(--line); border-radius: 13px;
+  padding: 15px; margin-bottom: 12px;
+}
+.result-row a { word-break: break-all; color: var(--sky-dark); font-weight: 650; }
+.actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+.row-between { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.row-between .actions { margin-top: 0; }
+#search { margin-bottom: 14px; }
+.history { list-style: none; margin: 0; padding: 0; }
+.history li {
+  display: flex; justify-content: space-between; gap: 14px;
+  padding: 13px 0; border-top: 1px solid var(--line);
+}
+.history .meta { min-width: 0; }
+.history .alias { font-weight: 750; color: var(--sky-dark); }
+.history .dest { color: var(--muted); font-size: .9rem; word-break: break-all; }
+.history .item-actions { display: flex; gap: 8px; align-items: flex-start; flex-shrink: 0; }
+.history button { padding: 7px 11px; font-size: .88rem; }
+code { background: var(--carton-light); padding: 1px 6px; border-radius: 6px; }
+.geo-box { border: 1.5px dashed var(--carton); border-radius: 13px; margin: 20px 0 0; padding: 14px 16px 16px; }
+.geo-box legend { font-weight: 650; padding: 0 6px; }
+.geo-rule { display: grid; grid-template-columns: 74px 1fr 1fr; gap: 8px; margin-top: 12px; }
+.geo-rule .geo-url { grid-column: 1 / -2; }
+.geo-rule button { padding: 8px 10px; }
+@media (max-width: 560px) { .geo-rule { grid-template-columns: 70px 1fr; } .geo-rule .geo-url { grid-column: 1 / -1; } }
+footer { color: var(--muted); text-align: center; line-height: 1.55; font-size: .94rem; }
+@media (max-width: 560px) {
+  .card { padding: 20px; }
+  .result-row, .history li { flex-direction: column; }
+}

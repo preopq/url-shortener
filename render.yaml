@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: sniplink
+    runtime: node
+    plan: free
+    buildCommand: "true"
+    startCommand: node server.js
+    envVars:
+      - key: ADMIN_TOKEN
+        generateValue: true

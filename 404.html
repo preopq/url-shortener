@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Redirecting… — SnipLink</title>
+  <style>
+    body { font-family: system-ui, sans-serif; color: #17303f; background: #dff2fa;
+      display: grid; place-items: center; min-height: 100vh; margin: 0; text-align: center; padding: 20px; }
+    a { color: #1b4f72; font-weight: 650; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1 id="heading">Redirecting…</h1>
+    <p id="message">Taking you to your link.</p>
+    <p><a id="home" href="./">Go to SnipLink</a></p>
+  </main>
+  <script>
+    (async function () {
+      const params = new URLSearchParams(location.search);
+
+      function go(url) {
+        if (/^https?:\/\//i.test(url)) location.replace(url);
+        else fail();
+      }
+      function fail() {
+        document.getElementById("heading").textContent = "Link not found";
+        document.getElementById("message").textContent =
+          "This short link doesn't exist yet, or it hasn't been published to links.json.";
+      }
+
+      // Geo redirects: rules = [{country, region, city, continent, url}]
+      // Most specific match wins: city > region > country > continent > default.
+      function resolveGeo(defaultUrl, rules, geo) {
+        const eq = (a, b) => a && b && String(a).toLowerCase() === String(b).toLowerCase();
+        let best = null;
+        for (const rule of rules || []) {
+          if (rule.country && !eq(rule.country, geo.country)) continue;
+          if (rule.continent && !eq(rule.continent, geo.continent)) continue;
+          if (rule.region && !eq(rule.region, geo.region)) continue;
+          if (rule.city && !eq(rule.city, geo.city)) continue;
+          const score = (rule.city ? 8 : 0) + (rule.region ? 4 : 0)
+            + (rule.country ? 2 : 0) + (rule.continent ? 1 : 0);
+          if (!best || score > best.score) best = { rule, score };
+        }
+        return best ? best.rule.url : defaultUrl;
+      }
+      function rulesFromMap(map) {
+        return Object.entries(map || {}).map(([key, url]) => {
+          if (/^continent:/i.test(key)) return { continent: key.split(":")[1], url };
+          const [country, region, city] = key.split("/");
+          return { country, region, city, url };
+        });
+      }
+      async function visitorGeo() {
+        try {
+          const res = await fetch("https://ipwho.is/", { signal: AbortSignal.timeout(1800) });
+          const data = await res.json();
+          if (data && data.success) return { country: data.country_code,
+            region: data.region, city: data.city, continent: data.continent_code };
+        } catch { /* use default destination */ }
+        return {};
+      }
+      async function goGeo(defaultUrl, rules) {
+        if (!rules || !rules.length) return go(defaultUrl);
+        return go(resolveGeo(defaultUrl, rules, await visitorGeo()));
+      }
+
+      // Instant links: /?r=<encoded destination> (also handled here if routed to 404)
+      const encoded = params.get("r");
+      if (encoded) {
+        try {
+          const b64 = encoded.replaceAll("-", "+").replaceAll("_", "/");
+          const data = JSON.parse(decodeURIComponent(escape(atob(b64))));
+          return goGeo(data.u, data.g);
+        } catch { return fail(); }
+      }
+
+      // Clean links: /<alias>  (GitHub Pages serves this 404 page for unknown paths)
+      const parts = location.pathname.split("/").filter(Boolean);
+      const alias = decodeURIComponent(parts[parts.length - 1] || "").toLowerCase();
+      if (!alias || alias === "404.html") return fail();
+
+      // Repo root: first path segment on a project site, empty on a user site.
+      const isProjectSite = location.hostname.endsWith(".github.io") && parts.length > 1;
+      const root = isProjectSite ? "/" + parts[0] + "/" : "/";
+      document.getElementById("home").href = root;
+
+      // 1) Links saved on this device
+      try {
+        const local = JSON.parse(localStorage.getItem("sniplink.links.v1")) || [];
+        const hit = local.find((l) => l.alias === alias);
+        if (hit) return goGeo(hit.url, hit.geoRedirects);
+      } catch { /* ignore */ }
+
+      // 2) Published links in links.json
+      try {
+        const res = await fetch(root + "links.json", { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          const target = (data.links || {})[alias];
+          // Entry is either "https://…" or { url: "https://…", geo: { "NG": "…", "NG/Lagos": "…" } }
+          if (typeof target === "string") return go(target);
+          if (target && target.url) return goGeo(target.url, rulesFromMap(target.geo));
+        }
+      } catch { /* fall through */ }
+
+      fail();
+    })();
+  </script>
+</body>
+</html>
