@@ -48,7 +48,8 @@ const RESERVED = new Set(["index", "404", "links", "app", "styles", "api",
   "admin", "health", "login", "signup", "pricing", "dashboard", "favicon.ico",
   "privacy", "terms"]);
 const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css",
-  ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml" };
+  ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml",
+  ".png": "image/png", ".webmanifest": "application/manifest+json" };
 
 // ---------- store ----------
 let db = { users: {}, links: {}, sessions: {}, resets: {}, payments: [] };
@@ -971,7 +972,12 @@ const server = http.createServer(async (req, res) => {
     const staticFiles = { "/": "index.html", "/index.html": "index.html",
       "/styles.css": "styles.css", "/app.js": "app.js", "/links.json": "links.json",
       "/privacy": "privacy.html", "/privacy.html": "privacy.html",
-      "/terms": "terms.html", "/terms.html": "terms.html" };
+      "/terms": "terms.html", "/terms.html": "terms.html",
+      "/logo.svg": "logo.svg", "/logo.png": "logo.png",
+      "/favicon-32.png": "favicon-32.png", "/favicon.ico": "favicon-32.png",
+      "/apple-touch-icon.png": "apple-touch-icon.png",
+      "/icon-192.png": "icon-192.png", "/og-image.png": "og-image.png",
+      "/site.webmanifest": "site.webmanifest" };
     if (staticFiles[pathname] && method === "GET") {
       const file = path.join(ROOT, staticFiles[pathname]);
       res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "text/plain",
