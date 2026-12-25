@@ -22,6 +22,10 @@ services:
         sync: false
       - key: MAIL_FROM
         sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
 # NOTE: free tier has no persistent disk, so data/links-db.json resets on
 # restart/redeploy. To sell for real, upgrade to plan: starter and add:
 #    disk:

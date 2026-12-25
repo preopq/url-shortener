@@ -71,6 +71,7 @@ A `Dockerfile` is included for any other host (Railway, Fly.io, a VPS…).
 | `STRIPE_WEBHOOK_SECRET` | Verifies Stripe webhooks → point Stripe at `POST /api/webhooks/stripe` |
 | `PAYSTACK_SECRET_KEY` | Enables Paystack checkout (NGN); webhook → `POST /api/webhooks/paystack` |
 | `RESEND_API_KEY` + `MAIL_FROM` | Sends password-reset emails via Resend |
+| `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` | Enables "Continue with Google" sign-in |
 | `GEO_LOOKUP=1` | IP-geolocation fallback when no CDN geo headers |
 | `PREMIUM_MONTHLY_USD` / `PREMIUM_YEARLY_USD` | Stripe prices (default 9 / 79) |
 | `PREMIUM_MONTHLY_NGN` / `PREMIUM_YEARLY_NGN` | Paystack prices (default 5000 / 45000) |
@@ -83,6 +84,13 @@ vars, and add the webhook URLs above in each dashboard. Until keys are set,
 the pricing page still shows, and checkout returns a clear "not configured"
 message. You can also grant Premium manually from the admin panel (e.g. for
 bank-transfer customers).
+
+**Google sign-in:** in [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
+create an OAuth client ID (Web application), add authorised redirect URI
+`https://YOUR-DOMAIN/api/auth/google/callback`, then set `GOOGLE_CLIENT_ID`
+and `GOOGLE_CLIENT_SECRET`. The "Continue with Google" button appears on the
+login/sign-up pages automatically. Google accounts are matched by email, so
+existing users keep their links.
 
 ## API
 

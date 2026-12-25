@@ -551,11 +551,71 @@ const server = http.createServer(async (req, res) => {
             "QR codes", "Password-protected links", "Link expiry & click limits",
             "Bulk shortening", "API access", "Titles, tags & link editing"] },
         providers: { stripe: !!process.env.STRIPE_SECRET_KEY,
-                     paystack: !!process.env.PAYSTACK_SECRET_KEY },
+                     paystack: !!process.env.PAYSTACK_SECRET_KEY,
+                     google: !!(process.env.GOOGLE_CLIENT_ID &&
+                                process.env.GOOGLE_CLIENT_SECRET) },
       });
     }
 
     // ----- auth -----
+    if (pathname === "/api/auth/google" && method === "GET") {
+      if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET)
+        return fail(res, 400, "Google sign-in is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.");
+      const state = crypto.randomBytes(16).toString("hex");
+      const secure = (req.headers["x-forwarded-proto"] === "https") ? "; Secure" : "";
+      res.setHeader("Set-Cookie",
+        `sniplink_oauth_state=${state}; HttpOnly; Path=/; SameSite=Lax; Max-Age=600${secure}`);
+      const params = new URLSearchParams({
+        client_id: process.env.GOOGLE_CLIENT_ID,
+        redirect_uri: `${originOf(req)}/api/auth/google/callback`,
+        response_type: "code", scope: "openid email profile",
+        state, prompt: "select_account" });
+      res.writeHead(302, { Location:
+        `https://accounts.google.com/o/oauth2/v2/auth?${params}` });
+      return res.end();
+    }
+    if (pathname === "/api/auth/google/callback" && method === "GET") {
+      const state = url.searchParams.get("state");
+      const cookieState = parseCookies(req).sniplink_oauth_state;
+      if (!state || state !== cookieState)
+        return fail(res, 400, "Invalid sign-in state. Please try again.");
+      const code = url.searchParams.get("code");
+      if (!code) return fail(res, 400, "Google sign-in was cancelled.");
+      const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ code,
+          client_id: process.env.GOOGLE_CLIENT_ID,
+          client_secret: process.env.GOOGLE_CLIENT_SECRET,
+          redirect_uri: `${originOf(req)}/api/auth/google/callback`,
+          grant_type: "authorization_code" }) });
+      const tokens = await tokenRes.json();
+      if (!tokenRes.ok || !tokens.access_token)
+        return fail(res, 401, "Google sign-in failed. Please try again.");
+      const profileRes = await fetch(
+        "https://www.googleapis.com/oauth2/v3/userinfo",
+        { headers: { Authorization: `Bearer ${tokens.access_token}` } });
+      const profile = await profileRes.json();
+      if (!profileRes.ok || !profile.email || profile.email_verified === false)
+        return fail(res, 401, "Google did not return a verified email.");
+      let user = findUserByEmail(profile.email);
+      if (!user) {
+        const email = profile.email.toLowerCase();
+        const isAdmin = ADMIN_EMAIL && email === ADMIN_EMAIL;
+        user = { id: id(), name: profile.name || email.split("@")[0],
+          email, passwordHash: null, googleId: profile.sub,
+          role: isAdmin ? "admin" : "user",
+          plan: isAdmin ? "premium" : "free", planExpiresAt: null,
+          banned: false, apiKeys: [], createdAt: now() };
+        db.users[user.id] = user;
+      } else if (!user.googleId) user.googleId = profile.sub;
+      if (user.banned) return fail(res, 403, "This account has been banned.");
+      createSession(req, res, user.id);
+      persist();
+      res.writeHead(302, { Location:
+        `${originOf(req)}/#/${user.role === "admin" ? "admin" : "dashboard"}` });
+      return res.end();
+    }
     if (pathname === "/api/auth/register" && method === "POST") {
       if (rateLimited("reg:" + clientIp(req), 10, 3600000))
         return fail(res, 429, "Too many sign-ups. Try again later.");
