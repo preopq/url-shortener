@@ -1012,7 +1012,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ----- blog (blog.sniplink.xyz and /blog) -----
-    if (method === "GET") {
+    if (method === "GET" || method === "HEAD") {
       const host = String(req.headers.host || "").toLowerCase();
       const isBlogHost = host.startsWith("blog.");
       let blogPath = null;
@@ -1029,7 +1029,7 @@ const server = http.createServer(async (req, res) => {
           const ext = path.extname(file);
           res.writeHead(200, { "Content-Type": MIME[ext] || (ext === ".xml" ? "application/xml" : "text/plain"),
             "X-Content-Type-Options": "nosniff" });
-          return res.end(fs.readFileSync(path.join(ROOT, file)));
+          return res.end(method === "HEAD" ? undefined : fs.readFileSync(path.join(ROOT, file)));
         }
         // fall through to static files (styles.css, logo, icons) on blog host too
       }
@@ -1047,11 +1047,11 @@ const server = http.createServer(async (req, res) => {
       "/site.webmanifest": "site.webmanifest", "/consent.js": "consent.js",
       "/robots.txt": "robots.txt", "/sitemap.xml": "sitemap.xml",
       "/a58e9df040a2e45658b81b6b02269237.txt": "a58e9df040a2e45658b81b6b02269237.txt" };
-    if (staticFiles[pathname] && method === "GET") {
+    if (staticFiles[pathname] && (method === "GET" || method === "HEAD")) {
       const file = path.join(ROOT, staticFiles[pathname]);
       res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "text/plain",
         "X-Content-Type-Options": "nosniff" });
-      return res.end(fs.readFileSync(file));
+      return res.end(method === "HEAD" ? undefined : fs.readFileSync(file));
     }
 
     // ----- short-link redirect -----
