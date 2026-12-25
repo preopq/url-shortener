@@ -1,0 +1,256 @@
+// Node test harness for worker.js with in-memory mock D1 + ASSETS.
+import assert from "node:assert";
+import worker from "./worker.js";
+
+// ---- mock D1: supports the SQL patterns worker.js uses ----
+function mockD1() {
+  const tables = { users: new Map(), links: new Map(), sessions: new Map(),
+    resets: new Map(), payments: new Map() };
+  const pk = { users: "id", links: "alias", sessions: "token_hash",
+    resets: "token_hash", payments: "id" };
+  function run(sql, params) {
+    let m = sql.match(/INSERT OR REPLACE INTO (\w+) \(([^)]+)\) VALUES/i);
+    if (m) {
+      const cols = m[2].split(",").map((s) => s.trim());
+      const row = Object.fromEntries(cols.map((c, i) => [c, params[i]]));
+      tables[m[1]].set(row[pk[m[1]]], row);
+      return { rows: [] };
+    }
+    m = sql.match(/SELECT (.+?) FROM (\w+)(?: WHERE (\w+) = \?)?/i);
+    if (m) {
+      const cols = m[1].split(",").map((s) => s.trim());
+      let rows = [...tables[m[2]].values()];
+      if (m[3]) rows = rows.filter((r) => r[m[3]] === params[0]);
+      return { rows: rows.map((r) =>
+        Object.fromEntries(cols.map((c) => [c, r[c]]))) };
+    }
+    m = sql.match(/DELETE FROM (\w+) WHERE (\w+) = \?/i);
+    if (m) {
+      for (const [k, r] of tables[m[1]])
+        if (r[m[2]] === params[0]) tables[m[1]].delete(k);
+      return { rows: [] };
+    }
+    throw new Error("mockD1: unsupported SQL: " + sql);
+  }
+  return {
+    prepare(sql) {
+      return {
+        _params: [],
+        bind(...p) { this._params = p; return this; },
+        async first() { return run(sql, this._params).rows[0] ?? null; },
+        async all() { return { results: run(sql, this._params).rows }; },
+        async run() { run(sql, this._params); return { success: true }; },
+      };
+    },
+  };
+}
+const ASSET_FILES = new Set(["/index.html", "/app.js", "/styles.css",
+  "/privacy.html", "/terms.html", "/404.html", "/logo.svg", "/robots.txt",
+  "/sitemap.xml", "/blog/index.html", "/blog/sitemap.xml", "/blog/robots.txt",
+  "/blog/geo-redirects-guide.html", "/blog/img/geo-redirects-guide.png"]);
+const mockAssets = {
+  async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (!ASSET_FILES.has(path)) return new Response("nope", { status: 404 });
+    return new Response(req.method === "HEAD" ? null : `asset:${path}`,
+      { status: 200, headers: { "Content-Type": "text/html" } });
+  },
+};
+const env = { DB: mockD1(), ASSETS: mockAssets,
+  BASE_URL: "https://sniplink.xyz", ADMIN_EMAIL: "admin@example.com",
+  ALLOW_DEV_RESET_LINK: "1" };
+
+let cookie = "";
+async function call(method, path, { body, headers = {}, cf, host } = {}) {
+  const req = new Request(`https://${host || "sniplink.xyz"}${path}`, {
+    method, redirect: "manual",
+    headers: { "Content-Type": "application/json",
+      ...(cookie ? { Cookie: cookie } : {}), ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (cf) Object.defineProperty(req, "cf", { value: cf });
+  const res = await worker.fetch(req, env);
+  const setCookie = res.headers.get("set-cookie");
+  if (setCookie && setCookie.includes("sniplink_session=") &&
+      !setCookie.startsWith("sniplink_session=;"))
+    cookie = setCookie.split(";")[0];
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* html */ }
+  return { status: res.status, json, text, headers: res.headers };
+}
+
+let passed = 0;
+const ok = (name) => { passed++; console.log("  ✓", name); };
+
+try {
+  // health + plans
+  let r = await call("GET", "/health");
+  assert.equal(r.status, 200); assert.equal(r.json.ok, true); ok("health");
+  r = await call("GET", "/api/plans");
+  assert.equal(r.json.premium.prices.monthly.usd, 9);
+  assert.equal(r.json.free.linkLimitPerMonth, 25);
+  assert.equal(r.json.providers.google, false); ok("plans");
+
+  // www -> apex, blog host, static, HEAD
+  r = await call("GET", "/x", { host: "www.sniplink.xyz" });
+  assert.equal(r.status, 301);
+  assert.equal(r.headers.get("location"), "https://sniplink.xyz/x"); ok("www redirect");
+  r = await call("GET", "/", { host: "blog.sniplink.xyz" });
+  assert.match(r.text, /asset:\/blog\/index\.html/); ok("blog host index");
+  r = await call("GET", "/geo-redirects-guide", { host: "blog.sniplink.xyz" });
+  assert.match(r.text, /geo-redirects-guide\.html/); ok("blog article");
+  r = await call("HEAD", "/sitemap.xml");
+  assert.equal(r.status, 200); ok("HEAD sitemap");
+
+  // guest shorten + redirect with cf geo
+  cookie = "";
+  r = await call("POST", "/api/guest/shorten", { body: { url: "example.com/guest" } });
+  assert.equal(r.status, 201);
+  const guestAlias = r.json.link.alias;
+  r = await call("GET", "/" + guestAlias,
+    { cf: { country: "NG", region: "Lagos", city: "Ikeja", continent: "AF" } });
+  assert.equal(r.status, 302);
+  assert.equal(r.headers.get("location"), "https://example.com/guest");
+  ok("guest shorten + redirect");
+
+  // register free + premium gate
+  cookie = "";
+  r = await call("POST", "/api/auth/register",
+    { body: { name: "Free User", email: "free@example.com", password: "password123" } });
+  assert.equal(r.status, 201); assert.equal(r.json.user.plan, "free");
+  const freeId = r.json.user.id; ok("register free");
+  r = await call("POST", "/api/links",
+    { body: { url: "https://example.com/a", alias: "custom1" } });
+  assert.equal(r.status, 402); ok("premium gate 402 (custom alias)");
+  r = await call("POST", "/api/links", { body: { url: "https://example.com/free1" } });
+  assert.equal(r.status, 201); ok("free shorten");
+
+  // admin register + grant premium
+  cookie = "";
+  r = await call("POST", "/api/auth/register",
+    { body: { name: "Admin", email: "admin@example.com", password: "adminpass123" } });
+  assert.equal(r.json.user.role, "admin");
+  assert.equal(r.json.user.plan, "premium"); ok("admin register");
+  r = await call("GET", "/api/admin/overview");
+  assert.equal(r.status, 200); assert.ok(r.json.users >= 2); ok("admin overview");
+  r = await call("POST", `/api/admin/users/${freeId}/grant-premium`);
+  assert.equal(r.json.user.plan, "premium"); ok("grant premium");
+
+  // free user (now premium) creates geo link
+  cookie = "";
+  r = await call("POST", "/api/auth/login",
+    { body: { email: "free@example.com", password: "password123" } });
+  assert.equal(r.status, 200); assert.equal(r.json.user.plan, "premium");
+  ok("login");
+  r = await call("POST", "/api/links", { body: {
+    url: "https://example.com/global", alias: "promo", title: "Promo",
+    geoRedirects: { NG: "https://example.com/nigeria",
+      "NG/Lagos": "https://example.com/lagos",
+      GH: "https://example.com/ghana" } } });
+  assert.equal(r.status, 201); ok("create geo link");
+  r = await call("GET", "/promo?utm_campaign=launch", {
+    cf: { country: "NG", region: "Lagos", city: "Ikeja", continent: "AF" },
+    headers: { Referer: "https://www.instagram.com/p/x/",
+      "User-Agent": "Mozilla/5.0 (iPhone) Safari",
+      "cf-connecting-ip": "1.2.3.4" } });
+  assert.equal(r.headers.get("location"), "https://example.com/lagos");
+  r = await call("GET", "/promo", { cf: { country: "GH", continent: "AF" } });
+  assert.equal(r.headers.get("location"), "https://example.com/ghana");
+  ok("geo redirect NG/Lagos vs GH");
+
+  // stats
+  r = await call("GET", "/api/my/links/promo/stats");
+  assert.equal(r.json.clicks, 2);
+  assert.equal(r.json.byCountry[0].value, "NG");
+  assert.equal(r.json.byReferrer[0].value, "www.instagram.com");
+  assert.ok(!JSON.stringify(r.json).includes("1.2.3.4")); ok("stats (no raw IP)");
+
+  // edit geo via PATCH
+  r = await call("PATCH", "/api/my/links/promo", { body: {
+    geoRedirects: [{ country: "ZA", url: "https://example.com/south-africa" }] } });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.link.geoRedirects.length, 1);
+  r = await call("GET", "/promo", { cf: { country: "ZA", continent: "AF" } });
+  assert.equal(r.headers.get("location"), "https://example.com/south-africa");
+  r = await call("GET", "/promo", { cf: { country: "NG", continent: "AF" } });
+  assert.equal(r.headers.get("location"), "https://example.com/global");
+  ok("edit geo via PATCH");
+
+  // password link + unlock
+  r = await call("POST", "/api/links",
+    { body: { url: "https://example.com/secret", alias: "secret1", password: "open123" } });
+  assert.equal(r.status, 201);
+  r = await call("GET", "/secret1");
+  assert.match(r.text, /Password required/);
+  r = await call("POST", "/secret1/unlock", { body: { password: "nope" } });
+  assert.equal(r.status, 401);
+  r = await call("POST", "/secret1/unlock", { body: { password: "open123" } });
+  assert.equal(r.json.url, "https://example.com/secret"); ok("password link unlock");
+
+  // bulk
+  r = await call("POST", "/api/bulk",
+    { body: { urls: ["https://example.com/b1", "https://example.com/b2"] } });
+  assert.equal(r.status, 201); assert.equal(r.json.links.length, 2); ok("bulk");
+
+  // API key shorten
+  r = await call("POST", "/api/api-keys", { body: { label: "test" } });
+  assert.equal(r.status, 201);
+  const apiKey = r.json.key;
+  cookie = "";
+  r = await call("POST", "/api/shorten",
+    { body: { url: "https://example.com/via-api" },
+      headers: { "x-api-key": apiKey } });
+  assert.equal(r.status, 201); assert.ok(r.json.shortUrl.includes(r.json.alias));
+  ok("API key shorten (legacy route)");
+
+  // forgot / reset
+  r = await call("POST", "/api/auth/forgot", { body: { email: "free@example.com" } });
+  assert.equal(r.status, 200); assert.ok(r.json.devResetUrl);
+  const token = new URL(r.json.devResetUrl.replace("#/", "")).searchParams.get("token") ||
+    r.json.devResetUrl.split("token=")[1];
+  r = await call("POST", "/api/auth/reset",
+    { body: { token, password: "newpassword456" } });
+  assert.equal(r.status, 200);
+  cookie = "";
+  r = await call("POST", "/api/auth/login",
+    { body: { email: "free@example.com", password: "newpassword456" } });
+  assert.equal(r.status, 200); ok("forgot/reset flow");
+
+  // admin detail / edit / rename / ban / delete link
+  cookie = "";
+  await call("POST", "/api/auth/login",
+    { body: { email: "admin@example.com", password: "adminpass123" } });
+  r = await call("GET", "/api/admin/links/promo");
+  assert.equal(r.status, 200);
+  assert.equal(r.json.link.ownerEmail, "free@example.com");
+  assert.ok(r.json.stats.clicks >= 4); ok("admin link detail + stats");
+  r = await call("PATCH", "/api/admin/links/promo", { body: {
+    url: "https://example.com/edited", title: "Edited by admin",
+    newAlias: "promo-edited" } });
+  assert.equal(r.json.link.alias, "promo-edited");
+  r = await call("GET", "/promo-edited", { cf: { country: "US" } });
+  assert.equal(r.headers.get("location"), "https://example.com/edited");
+  ok("admin edit + rename");
+  r = await call("POST", "/api/admin/links/promo-edited/ban");
+  assert.equal(r.json.link.banned, true);
+  r = await call("GET", "/promo-edited");
+  assert.equal(r.status, 403);
+  await call("POST", "/api/admin/links/promo-edited/unban"); ok("admin ban/unban link");
+  r = await call("DELETE", "/api/admin/links/promo-edited");
+  assert.equal(r.json.deleted, "promo-edited");
+  r = await call("GET", "/promo-edited");
+  assert.equal(r.status, 404); ok("admin delete link");
+
+  // non-admin blocked from admin
+  cookie = "";
+  await call("POST", "/api/auth/register",
+    { body: { name: "Other", email: "other@example.com", password: "password123" } });
+  r = await call("GET", "/api/admin/users");
+  assert.equal(r.status, 403); ok("non-admin blocked");
+
+  console.log(`\nAll worker tests passed ✓ (${passed} checks)`);
+} catch (err) {
+  console.error("\nWORKER TEST FAILED:", err);
+  process.exit(1);
+}
