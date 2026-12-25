@@ -199,3 +199,8 @@ details summary::-webkit-details-marker{display:none}
   .donut-svg{width:160px;height:160px}
   .adv-panel{padding:14px}
 }
+
+/* Nav spacing fix */
+.nav nav{gap:26px}
+#nav-auth{display:inline-flex;align-items:center;gap:26px;flex-wrap:wrap}
+@media(max-width:640px){.nav nav{gap:16px}#nav-auth{gap:16px;justify-content:center}}
