@@ -1,14 +1,25 @@
 "use strict";
 /**
- * SnipLink backend — zero dependencies, Node 18+.
+ * SnipLink — sellable URL shortener SaaS. Zero dependencies, Node 18+.
+ *
+ * Accounts (register / login / forgot password), Free vs Premium plans,
+ * Stripe + Paystack checkout, per-link analytics, geo redirects, QR codes,
+ * password-protected links, expiry, click limits, bulk shortening, API keys,
+ * and an admin panel (ban users / ban links / grant premium).
+ *
  * Run: npm start   (PORT env var, default 3000)
- * Data is stored in data/links-db.json (created automatically).
- * Set ADMIN_TOKEN to require a bearer token for creating/deleting links.
- * Analytics: every redirect records geo (country/region/city), referrer,
- * UTM tags, device/browser and language. Geo comes from CDN headers
- * (Cloudflare/Vercel) when present; set GEO_LOOKUP=1 to fall back to an
- * IP-geolocation lookup. Raw IPs are never stored — only a salted hash,
- * used to count unique visitors. Set ANALYTICS=off to disable collection.
+ * Data: data/links-db.json (created automatically). For serious scale swap
+ * the JSON store for Postgres — every read/write goes through load()/persist().
+ *
+ * Key environment variables (see README for the full list):
+ *   ADMIN_EMAIL            this email becomes admin + premium on sign-up
+ *   STRIPE_SECRET_KEY      enables Stripe checkout (USD)
+ *   STRIPE_WEBHOOK_SECRET  verifies Stripe webhooks
+ *   PAYSTACK_SECRET_KEY    enables Paystack checkout (NGN)
+ *   RESEND_API_KEY         sends password-reset email via Resend
+ *   MAIL_FROM              sender address for reset email
+ *   BASE_URL               public URL, e.g. https://go.example.com
+ *   GEO_LOOKUP=1           IP-geolocation fallback when no CDN geo headers
  */
 const http = require("node:http");
 const fs = require("node:fs");
@@ -16,38 +27,80 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 
 const PORT = Number(process.env.PORT) || 3000;
-const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "";
-const ANALYTICS = process.env.ANALYTICS !== "off";
-const GEO_LOOKUP = process.env.GEO_LOOKUP === "1";
-const IP_SALT = process.env.IP_SALT || ADMIN_TOKEN || "sniplink";
-const MAX_EVENTS = 1000;
 const ROOT = __dirname;
 const DB_FILE = process.env.DB_FILE || path.join(ROOT, "data", "links-db.json");
-const RESERVED = new Set(["index", "404", "links", "app", "styles", "api", "admin", "health"]);
+const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "").toLowerCase();
+const BASE_URL = (process.env.BASE_URL || "").replace(/\/$/, "");
+const GEO_LOOKUP = process.env.GEO_LOOKUP === "1";
+const IP_SALT = process.env.IP_SALT || "sniplink";
+const MAX_EVENTS = 1000;
+const SESSION_DAYS = 30;
+
+const PRICES = {
+  monthly: { usd: Number(process.env.PREMIUM_MONTHLY_USD) || 9,
+             ngn: Number(process.env.PREMIUM_MONTHLY_NGN) || 5000, days: 30 },
+  yearly:  { usd: Number(process.env.PREMIUM_YEARLY_USD) || 79,
+             ngn: Number(process.env.PREMIUM_YEARLY_NGN) || 45000, days: 365 },
+};
+const FREE_LINK_LIMIT = Number(process.env.FREE_LINK_LIMIT) || 25; // per month
+
+const RESERVED = new Set(["index", "404", "links", "app", "styles", "api",
+  "admin", "health", "login", "signup", "pricing", "dashboard", "favicon.ico"]);
 const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css",
   ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml" };
 
-let db = { links: {} };
-try { db = JSON.parse(fs.readFileSync(DB_FILE, "utf8")); } catch { /* first run */ }
-if (!db.links) db.links = {};
+// ---------- store ----------
+let db = { users: {}, links: {}, sessions: {}, resets: {}, payments: [] };
+try {
+  const raw = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
+  db = { ...db, ...raw };
+} catch { /* first run */ }
+db.users = db.users || {}; db.links = db.links || {};
+db.sessions = db.sessions || {}; db.resets = db.resets || {};
+db.payments = db.payments || [];
 
 function persist() {
   fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
-  fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2));
+  const tmp = DB_FILE + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
+  fs.renameSync(tmp, DB_FILE);
+}
+
+// ---------- helpers ----------
+const now = () => Date.now();
+const id = () => crypto.randomUUID();
+const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${hash}`;
+}
+function verifyPassword(password, stored) {
+  if (!stored || !stored.includes(":")) return false;
+  const [salt, hash] = stored.split(":");
+  const candidate = crypto.scryptSync(password, salt, 64);
+  return crypto.timingSafeEqual(candidate, Buffer.from(hash, "hex"));
 }
 
 function sendJson(res, status, body) {
-  res.writeHead(status, { "Content-Type": "application/json" });
+  res.writeHead(status, { "Content-Type": "application/json",
+    "X-Content-Type-Options": "nosniff" });
   res.end(JSON.stringify(body));
 }
+function fail(res, status, error) { return sendJson(res, status, { error }); }
 
 function validUrl(raw) {
   let value = String(raw || "").trim();
   if (!/^[a-z][a-z0-9+.-]*:/i.test(value)) value = "https://" + value;
   const url = new URL(value);
-  if (!["http:", "https:"].includes(url.protocol)) throw new Error("Only http/https URLs are allowed.");
+  if (!["http:", "https:"].includes(url.protocol))
+    throw new Error("Only http/https URLs are allowed.");
   if (!url.hostname.includes(".")) throw new Error("Enter a complete web address.");
   return url.href;
+}
+function validEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(email || "").trim());
 }
 
 function randomAlias() {
@@ -59,38 +112,91 @@ function randomAlias() {
   }
 }
 
-// Simple per-IP rate limit for link creation: 30/hour.
-const hits = new Map();
-function rateLimited(ip) {
-  const now = Date.now();
-  const recent = (hits.get(ip) || []).filter((t) => now - t < 3_600_000);
-  recent.push(now);
-  hits.set(ip, recent);
-  return recent.length > 30;
+function parseCookies(req) {
+  const out = {};
+  for (const part of String(req.headers.cookie || "").split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    if (k) out[k] = decodeURIComponent(v.join("="));
+  }
+  return out;
+}
+function sessionCookie(req, token, maxAgeDays) {
+  const secure = (req.headers["x-forwarded-proto"] === "https") ? "; Secure" : "";
+  return `sniplink_session=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAgeDays * 86400}${secure}`;
+}
+function createSession(req, res, userId) {
+  const token = crypto.randomBytes(32).toString("hex");
+  db.sessions[sha256(token)] = { userId, createdAt: now(),
+    expiresAt: now() + SESSION_DAYS * 86400000 };
+  res.setHeader("Set-Cookie", sessionCookie(req, token, SESSION_DAYS));
+}
+function currentUser(req) {
+  // API key (premium) or session cookie
+  const apiKey = req.headers["x-api-key"];
+  if (apiKey) {
+    const keyHash = sha256(String(apiKey));
+    for (const user of Object.values(db.users)) {
+      if ((user.apiKeys || []).some((k) => k.hash === keyHash)) return user;
+    }
+    return null;
+  }
+  const token = parseCookies(req).sniplink_session;
+  if (!token) return null;
+  const session = db.sessions[sha256(token)];
+  if (!session || session.expiresAt < now()) return null;
+  return db.users[session.userId] || null;
 }
 
-function authorised(req) {
-  return !ADMIN_TOKEN || req.headers.authorization === `Bearer ${ADMIN_TOKEN}`;
+function isPremium(user) {
+  return !!user && (user.role === "admin" ||
+    (user.plan === "premium" && (!user.planExpiresAt || user.planExpiresAt > now())));
+}
+function publicUser(user) {
+  if (!user) return null;
+  return { id: user.id, name: user.name, email: user.email, role: user.role,
+    plan: isPremium(user) ? "premium" : "free",
+    planExpiresAt: user.planExpiresAt || null,
+    banned: !!user.banned, createdAt: user.createdAt };
+}
+function findUserByEmail(email) {
+  const e = String(email || "").trim().toLowerCase();
+  return Object.values(db.users).find((u) => u.email === e) || null;
 }
 
-function readBody(req) {
+// simple per-IP rate limit buckets: { key: [timestamps] }
+const buckets = new Map();
+function rateLimited(key, limit, windowMs) {
+  const t = now();
+  const recent = (buckets.get(key) || []).filter((x) => t - x < windowMs);
+  recent.push(t);
+  buckets.set(key, recent);
+  return recent.length > limit;
+}
+function clientIp(req) {
+  const fwd = req.headers["x-forwarded-for"];
+  if (fwd) return String(fwd).split(",")[0].trim();
+  return req.socket.remoteAddress || "";
+}
+
+function readBody(req, raw = false) {
   return new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
-    req.on("data", (c) => { size += c.length; if (size > 16_384) reject(new Error("Body too large")); else chunks.push(c); });
+    req.on("data", (c) => { size += c.length;
+      if (size > 262144) reject(new Error("Body too large")); else chunks.push(c); });
     req.on("end", () => {
-      try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks)) : {}); }
+      const buf = Buffer.concat(chunks);
+      if (raw) return resolve(buf);
+      try { resolve(buf.length ? JSON.parse(buf) : {}); }
       catch { reject(new Error("Invalid JSON")); }
     });
     req.on("error", reject);
   });
 }
-
-function clientIp(req) {
-  const forwarded = req.headers["x-forwarded-for"];
-  if (forwarded) return String(forwarded).split(",")[0].trim();
-  return req.socket.remoteAddress || "";
+function originOf(req) {
+  return BASE_URL || `${req.headers["x-forwarded-proto"] || "http"}://${req.headers.host}`;
 }
 
+// ---------- geo + analytics ----------
 function headerGeo(req) {
   const h = req.headers;
   const pick = (...names) => {
@@ -108,10 +214,10 @@ function headerGeo(req) {
     continent: pick("cf-ipcontinent", "x-vercel-ip-continent", "x-geo-continent"),
   };
 }
-
 const geoCache = new Map();
 async function lookupGeo(ip) {
-  if (!GEO_LOOKUP || !ip || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1|::ffff:127\.)/.test(ip)) return {};
+  if (!GEO_LOOKUP || !ip ||
+      /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1|::ffff:127\.)/.test(ip)) return {};
   if (geoCache.has(ip)) return geoCache.get(ip);
   try {
     const res = await fetch(`https://ipwho.is/${encodeURIComponent(ip)}`,
@@ -119,44 +225,20 @@ async function lookupGeo(ip) {
     const data = await res.json();
     const geo = data && data.success ? {
       country: data.country_code || data.country || null,
-      region: data.region || null,
-      city: data.city || null,
-      latitude: data.latitude ?? null,
-      longitude: data.longitude ?? null,
+      region: data.region || null, city: data.city || null,
+      latitude: data.latitude ?? null, longitude: data.longitude ?? null,
       continent: data.continent_code || null,
     } : {};
     geoCache.set(ip, geo);
     return geo;
   } catch { return {}; }
 }
-
-function parseUserAgent(ua) {
-  const s = String(ua || "");
-  const device = /ipad|tablet/i.test(s) ? "Tablet"
-    : /mobile|iphone|android/i.test(s) ? "Mobile" : "Desktop";
-  const browser = /edg\//i.test(s) ? "Edge"
-    : /opr\/|opera/i.test(s) ? "Opera"
-    : /chrome|crios/i.test(s) ? "Chrome"
-    : /firefox|fxios/i.test(s) ? "Firefox"
-    : /safari/i.test(s) ? "Safari" : "Other";
-  const os = /windows/i.test(s) ? "Windows"
-    : /iphone|ipad|ios/i.test(s) ? "iOS"
-    : /android/i.test(s) ? "Android"
-    : /mac os|macintosh/i.test(s) ? "macOS"
-    : /linux/i.test(s) ? "Linux" : "Other";
-  return { device, browser, os };
+async function getGeo(req) {
+  let geo = headerGeo(req);
+  if (!geo.country) geo = { ...geo, ...(await lookupGeo(clientIp(req))) };
+  return geo;
 }
 
-/**
- * Geo-redirect rules. Canonical form (array):
- *   [{ "country": "NG", "url": "https://…" },
- *    { "country": "NG", "region": "Lagos", "url": "https://…" },
- *    { "country": "NG", "region": "Lagos", "city": "Ikeja", "url": "https://…" },
- *    { "continent": "AF", "url": "https://…" }]
- * Also accepted as a map: { "NG": url, "NG/Lagos": url, "NG/Lagos/Ikeja": url,
- *                           "continent:AF": url }
- * Most specific match wins: city > region > country > continent > default URL.
- */
 function normaliseGeoRedirects(input) {
   if (input == null) return [];
   let rules = [];
@@ -165,25 +247,25 @@ function normaliseGeoRedirects(input) {
       city: r.city, continent: r.continent, url: r.url }));
   } else if (typeof input === "object") {
     for (const [key, value] of Object.entries(input)) {
-      if (/^continent:/i.test(key)) {
-        rules.push({ continent: key.split(":")[1], url: value });
-      } else {
+      if (/^continent:/i.test(key)) rules.push({ continent: key.split(":")[1], url: value });
+      else {
         const [country, region, city] = key.split("/");
         rules.push({ country, region, city, url: value });
       }
     }
   } else throw new Error("geoRedirects must be an array or an object.");
-
   if (rules.length > 100) throw new Error("Too many geo-redirect rules (max 100).");
   return rules.map((rule) => {
     const clean = { url: validUrl(rule.url) };
     if (rule.country) {
       clean.country = String(rule.country).trim().toUpperCase();
-      if (!/^[A-Z]{2}$/.test(clean.country)) throw new Error(`Invalid country code: ${rule.country}`);
+      if (!/^[A-Z]{2}$/.test(clean.country))
+        throw new Error(`Invalid country code: ${rule.country}`);
     }
     if (rule.continent) {
       clean.continent = String(rule.continent).trim().toUpperCase();
-      if (!/^[A-Z]{2}$/.test(clean.continent)) throw new Error(`Invalid continent code: ${rule.continent}`);
+      if (!/^[A-Z]{2}$/.test(clean.continent))
+        throw new Error(`Invalid continent code: ${rule.continent}`);
     }
     if (rule.region) clean.region = String(rule.region).trim().slice(0, 80);
     if (rule.city) clean.city = String(rule.city).trim().slice(0, 80);
@@ -192,13 +274,11 @@ function normaliseGeoRedirects(input) {
     return clean;
   });
 }
-
 function ruleLabel(rule) {
   if (!rule) return "Default";
   return [rule.continent ? `continent:${rule.continent}` : null,
     rule.country, rule.region, rule.city].filter(Boolean).join("/");
 }
-
 function resolveDestination(link, geo) {
   const eq = (a, b) => a && b && String(a).toLowerCase() === String(b).toLowerCase();
   let best = null;
@@ -211,175 +291,703 @@ function resolveDestination(link, geo) {
       + (rule.country ? 2 : 0) + (rule.continent ? 1 : 0);
     if (!best || score > best.score) best = { rule, score };
   }
-  return best
-    ? { url: best.rule.url, matchedRule: ruleLabel(best.rule) }
-    : { url: link.url, matchedRule: "Default" };
+  return best ? { url: best.rule.url, matchedRule: ruleLabel(best.rule) }
+              : { url: link.url, matchedRule: "Default" };
 }
-
-async function getGeo(req, link) {
-  let geo = headerGeo(req);
-  const needsGeo = ANALYTICS || (link && (link.geoRedirects || []).length > 0);
-  if (needsGeo && !geo.country) geo = { ...geo, ...(await lookupGeo(clientIp(req))) };
-  return geo;
+function parseUserAgent(ua) {
+  const s = String(ua || "");
+  return {
+    device: /ipad|tablet/i.test(s) ? "Tablet"
+      : /mobile|iphone|android/i.test(s) ? "Mobile" : "Desktop",
+    browser: /edg\//i.test(s) ? "Edge" : /opr\/|opera/i.test(s) ? "Opera"
+      : /chrome|crios/i.test(s) ? "Chrome" : /firefox|fxios/i.test(s) ? "Firefox"
+      : /safari/i.test(s) ? "Safari" : "Other",
+    os: /windows/i.test(s) ? "Windows" : /iphone|ipad|ios/i.test(s) ? "iOS"
+      : /android/i.test(s) ? "Android" : /mac os|macintosh/i.test(s) ? "macOS"
+      : /linux/i.test(s) ? "Linux" : "Other",
+  };
 }
-
-async function recordClick(req, url, link, geo, destination) {
+function recordClick(req, url, link, geo, destination) {
   link.clicks = (link.clicks || 0) + 1;
-  link.lastClickAt = Date.now();
-  if (!ANALYTICS) return;
-
-  const ip = clientIp(req);
-
+  link.lastClickAt = now();
   const referrer = String(req.headers.referer || req.headers.referrer || "").slice(0, 500);
   let referrerHost = "Direct";
-  try { if (referrer) referrerHost = new URL(referrer).hostname; } catch { /* keep Direct */ }
-
-  const event = {
+  try { if (referrer) referrerHost = new URL(referrer).hostname; } catch { /* Direct */ }
+  const ip = clientIp(req);
+  link.events = link.events || [];
+  link.events.push({
     at: new Date().toISOString(),
-    country: geo.country || "Unknown",
-    region: geo.region || null,
-    city: geo.city || null,
-    latitude: geo.latitude ?? null,
-    longitude: geo.longitude ?? null,
-    continent: geo.continent || null,
-    destination: destination ? destination.url : link.url,
-    matchedRule: destination ? destination.matchedRule : "Default",
-    referrer: referrer || null,
-    referrerHost,
+    country: geo.country || "Unknown", region: geo.region || null,
+    city: geo.city || null, continent: geo.continent || null,
+    latitude: geo.latitude ?? null, longitude: geo.longitude ?? null,
+    destination: destination.url, matchedRule: destination.matchedRule,
+    referrer: referrer || null, referrerHost,
     utmSource: url.searchParams.get("utm_source"),
     utmMedium: url.searchParams.get("utm_medium"),
     utmCampaign: url.searchParams.get("utm_campaign"),
     ...parseUserAgent(req.headers["user-agent"]),
     language: String(req.headers["accept-language"] || "").split(",")[0] || null,
-    visitor: ip ? crypto.createHash("sha256").update(IP_SALT + ip).digest("hex").slice(0, 16) : null,
-  };
-  link.events = link.events || [];
-  link.events.push(event);
-  if (link.events.length > MAX_EVENTS) link.events.splice(0, link.events.length - MAX_EVENTS);
+    visitor: ip ? sha256(IP_SALT + ip).slice(0, 16) : null,
+  });
+  if (link.events.length > MAX_EVENTS)
+    link.events.splice(0, link.events.length - MAX_EVENTS);
 }
-
-function summarise(link) {
+function summarise(link, full) {
   const events = link.events || [];
+  const base = { alias: link.alias, url: link.url, title: link.title || null,
+    clicks: link.clicks || 0, createdAt: link.createdAt || null,
+    lastClickAt: link.lastClickAt || null };
+  if (!full) return { ...base, premiumRequiredFor: "detailed analytics" };
   const countBy = (key) => {
     const counts = {};
     for (const e of events) {
       const value = e[key] || "Unknown";
       counts[value] = (counts[value] || 0) + 1;
     }
-    return Object.entries(counts)
-      .map(([value, clicks]) => ({ value, clicks }))
+    return Object.entries(counts).map(([value, clicks]) => ({ value, clicks }))
       .sort((a, b) => b.clicks - a.clicks);
   };
-  return {
-    url: link.url,
-    clicks: link.clicks || 0,
+  const byDay = {};
+  for (const e of events) {
+    const day = String(e.at).slice(0, 10);
+    byDay[day] = (byDay[day] || 0) + 1;
+  }
+  return { ...base,
     uniqueVisitors: new Set(events.map((e) => e.visitor).filter(Boolean)).size,
-    createdAt: link.createdAt || null,
-    lastClickAt: link.lastClickAt || null,
-    byCountry: countBy("country"),
-    byRegion: countBy("region"),
-    byCity: countBy("city"),
-    byReferrer: countBy("referrerHost"),
-    byUtmSource: countBy("utmSource"),
-    byUtmCampaign: countBy("utmCampaign"),
     geoRedirects: link.geoRedirects || [],
-    byDestination: countBy("destination"),
-    byMatchedRule: countBy("matchedRule"),
-    byDevice: countBy("device"),
-    byBrowser: countBy("browser"),
+    byCountry: countBy("country"), byRegion: countBy("region"),
+    byCity: countBy("city"), byReferrer: countBy("referrerHost"),
+    byUtmSource: countBy("utmSource"), byUtmCampaign: countBy("utmCampaign"),
+    byDestination: countBy("destination"), byMatchedRule: countBy("matchedRule"),
+    byDevice: countBy("device"), byBrowser: countBy("browser"),
     byOs: countBy("os"),
+    clicksByDay: Object.entries(byDay).map(([day, clicks]) => ({ day, clicks }))
+      .sort((a, b) => a.day.localeCompare(b.day)),
     recentClicks: events.slice(-50).reverse(),
   };
 }
+function publicLink(req, link) {
+  return { alias: link.alias, url: link.url, title: link.title || null,
+    tags: link.tags || [], shortUrl: `${originOf(req)}/${link.alias}`,
+    clicks: link.clicks || 0, createdAt: link.createdAt,
+    expiresAt: link.expiresAt || null, clickLimit: link.clickLimit || null,
+    hasPassword: !!link.passwordHash, banned: !!link.banned,
+    geoRedirects: link.geoRedirects || [],
+    qrUrl: `${originOf(req)}/api/qr/${link.alias}` };
+}
 
+// ---------- email ----------
+async function sendEmail(to, subject, html) {
+  if (!process.env.RESEND_API_KEY) {
+    console.log(`[email not configured] To: ${to} Subject: ${subject}`);
+    return false;
+  }
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+      "Content-Type": "application/json" },
+    body: JSON.stringify({ from: process.env.MAIL_FROM || "SnipLink <onboarding@resend.dev>",
+      to, subject, html }),
+  });
+  return res.ok;
+}
+
+// ---------- payments ----------
+function activatePremium(user, plan, provider, reference) {
+  const days = PRICES[plan].days;
+  const start = Math.max(now(), user.planExpiresAt || 0);
+  user.plan = "premium";
+  user.planExpiresAt = start + days * 86400000;
+  db.payments.push({ id: id(), userId: user.id, email: user.email, plan,
+    provider, reference, at: now(),
+    amount: provider === "paystack" ? PRICES[plan].ngn : PRICES[plan].usd,
+    currency: provider === "paystack" ? "NGN" : "USD" });
+  persist();
+}
+
+async function stripeCheckout(req, user, plan) {
+  if (!process.env.STRIPE_SECRET_KEY)
+    throw new Error("Stripe is not configured. Set STRIPE_SECRET_KEY.");
+  const form = new URLSearchParams({
+    mode: "payment",
+    success_url: `${originOf(req)}/#/checkout-success?provider=stripe&session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${originOf(req)}/#/pricing`,
+    customer_email: user.email,
+    "line_items[0][quantity]": "1",
+    "line_items[0][price_data][currency]": "usd",
+    "line_items[0][price_data][unit_amount]": String(PRICES[plan].usd * 100),
+    "line_items[0][price_data][product_data][name]":
+      `SnipLink Premium (${plan})`,
+    "metadata[userId]": user.id, "metadata[plan]": plan,
+  });
+  const res = await fetch("https://api.stripe.com/v1/checkout/sessions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`,
+      "Content-Type": "application/x-www-form-urlencoded" },
+    body: form,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error?.message || "Stripe checkout failed.");
+  return data.url;
+}
+async function stripeVerify(sessionId) {
+  const res = await fetch(
+    `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`,
+    { headers: { Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}` } });
+  const data = await res.json();
+  if (!res.ok || data.payment_status !== "paid") return false;
+  const user = db.users[data.metadata?.userId];
+  if (!user) return false;
+  if (!db.payments.some((p) => p.reference === data.id))
+    activatePremium(user, data.metadata.plan || "monthly", "stripe", data.id);
+  return true;
+}
+
+async function paystackCheckout(req, user, plan) {
+  if (!process.env.PAYSTACK_SECRET_KEY)
+    throw new Error("Paystack is not configured. Set PAYSTACK_SECRET_KEY.");
+  const reference = `snip_${id()}`;
+  const res = await fetch("https://api.paystack.co/transaction/initialize", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
+      "Content-Type": "application/json" },
+    body: JSON.stringify({ email: user.email,
+      amount: PRICES[plan].ngn * 100, reference,
+      callback_url: `${originOf(req)}/#/checkout-success?provider=paystack&reference=${reference}`,
+      metadata: { userId: user.id, plan } }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.data?.authorization_url)
+    throw new Error(data.message || "Paystack checkout failed.");
+  return data.data.authorization_url;
+}
+async function paystackVerify(reference) {
+  const res = await fetch(
+    `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+    { headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` } });
+  const data = await res.json();
+  if (!res.ok || data.data?.status !== "success") return false;
+  const user = db.users[data.data.metadata?.userId];
+  if (!user) return false;
+  if (!db.payments.some((p) => p.reference === reference))
+    activatePremium(user, data.data.metadata.plan || "monthly", "paystack", reference);
+  return true;
+}
+
+// ---------- link creation with plan gates ----------
+function premiumOnly(user, feature) {
+  if (!isPremium(user)) {
+    const err = new Error(`${feature} is a Premium feature. Upgrade to use it.`);
+    err.status = 402; err.code = "PREMIUM_REQUIRED";
+    throw err;
+  }
+}
+function createLink(user, body) {
+  const target = validUrl(body.url);
+  const premium = isPremium(user);
+  let alias = String(body.alias || "").trim().toLowerCase();
+  if (alias) {
+    premiumOnly(user, "Custom aliases");
+    if (!/^[a-z0-9][a-z0-9_-]{1,39}$/.test(alias))
+      throw new Error("Alias must be 2–40 characters: letters, numbers, hyphens, underscores.");
+    if (RESERVED.has(alias)) throw new Error("That alias is reserved.");
+    if (db.links[alias]) {
+      const err = new Error("Alias already taken."); err.status = 409; throw err;
+    }
+  } else alias = randomAlias();
+
+  const geoRedirects = normaliseGeoRedirects(body.geoRedirects ?? body.geo);
+  if (geoRedirects.length) premiumOnly(user, "Geo redirects");
+  if (body.password) premiumOnly(user, "Password-protected links");
+  if (body.expiresAt) premiumOnly(user, "Link expiry");
+  if (body.clickLimit) premiumOnly(user, "Click limits");
+  if (body.title || (body.tags && body.tags.length)) premiumOnly(user, "Titles and tags");
+
+  if (!premium && user) {
+    const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
+    const mine = Object.values(db.links)
+      .filter((l) => l.ownerId === user.id && l.createdAt >= monthStart.getTime()).length;
+    if (mine >= FREE_LINK_LIMIT) {
+      const err = new Error(
+        `Free plan limit reached (${FREE_LINK_LIMIT} links/month). Upgrade to Premium for unlimited links.`);
+      err.status = 402; err.code = "PREMIUM_REQUIRED"; throw err;
+    }
+  }
+
+  const expiresAt = body.expiresAt ? Date.parse(body.expiresAt) : null;
+  if (body.expiresAt && Number.isNaN(expiresAt)) throw new Error("Invalid expiresAt date.");
+  const link = {
+    alias, url: target, ownerId: user ? user.id : null,
+    title: body.title ? String(body.title).slice(0, 120) : null,
+    tags: Array.isArray(body.tags) ? body.tags.slice(0, 10).map(String) : [],
+    geoRedirects, clicks: 0, events: [], createdAt: now(),
+    expiresAt, clickLimit: body.clickLimit ? Number(body.clickLimit) : null,
+    passwordHash: body.password ? hashPassword(String(body.password)) : null,
+    banned: false,
+  };
+  db.links[alias] = link;
+  persist();
+  return link;
+}
+
+// ---------- HTTP server ----------
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const pathname = decodeURIComponent(url.pathname);
+  const method = req.method;
 
   try {
     if (pathname === "/health") return sendJson(res, 200, { ok: true });
 
-    if (pathname === "/api/shorten" && req.method === "POST") {
-      if (!authorised(req)) return sendJson(res, 401, { error: "Unauthorised" });
-      if (rateLimited(req.socket.remoteAddress)) return sendJson(res, 429, { error: "Too many links. Try again later." });
+    // ----- plans / config -----
+    if (pathname === "/api/plans" && method === "GET") {
+      return sendJson(res, 200, {
+        free: { name: "Free", price: 0, linkLimitPerMonth: FREE_LINK_LIMIT,
+          features: ["Shorten links", `${FREE_LINK_LIMIT} links/month`,
+            "Basic click count", "Links never expire"] },
+        premium: { name: "Premium", prices: PRICES,
+          features: ["Unlimited links", "Custom aliases", "Geo redirects",
+            "Full analytics: country, city, referrer, UTM, device",
+            "QR codes", "Password-protected links", "Link expiry & click limits",
+            "Bulk shortening", "API access", "Titles, tags & link editing"] },
+        providers: { stripe: !!process.env.STRIPE_SECRET_KEY,
+                     paystack: !!process.env.PAYSTACK_SECRET_KEY },
+      });
+    }
+
+    // ----- auth -----
+    if (pathname === "/api/auth/register" && method === "POST") {
+      if (rateLimited("reg:" + clientIp(req), 10, 3600000))
+        return fail(res, 429, "Too many sign-ups. Try again later.");
       const body = await readBody(req);
-      const target = validUrl(body.url);
-      let alias = String(body.alias || "").trim().toLowerCase();
-      if (alias) {
-        if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(alias)) return sendJson(res, 400, { error: "Invalid alias." });
-        if (RESERVED.has(alias)) return sendJson(res, 400, { error: "That alias is reserved." });
-        if (db.links[alias] && db.links[alias].url !== target)
-          return sendJson(res, 409, { error: "Alias already taken." });
-      } else alias = randomAlias();
-
-      const expiresAt = body.expiresAt ? Date.parse(body.expiresAt) : null;
-      if (body.expiresAt && Number.isNaN(expiresAt))
-        return sendJson(res, 400, { error: "Invalid expiresAt date." });
-
-      const geoRedirects = normaliseGeoRedirects(body.geoRedirects ?? body.geo);
-      db.links[alias] = db.links[alias] || { url: target, clicks: 0, createdAt: Date.now() };
-      db.links[alias].url = target;
-      db.links[alias].expiresAt = expiresAt;
-      db.links[alias].geoRedirects = geoRedirects;
+      const email = String(body.email || "").trim().toLowerCase();
+      const name = String(body.name || "").trim().slice(0, 80);
+      if (!validEmail(email)) return fail(res, 400, "Enter a valid email address.");
+      if (!name) return fail(res, 400, "Enter your name.");
+      if (String(body.password || "").length < 8)
+        return fail(res, 400, "Password must be at least 8 characters.");
+      if (findUserByEmail(email))
+        return fail(res, 409, "An account with this email already exists. Log in instead.");
+      const isAdmin = ADMIN_EMAIL && email === ADMIN_EMAIL;
+      const user = { id: id(), name, email,
+        passwordHash: hashPassword(String(body.password)),
+        role: isAdmin ? "admin" : "user",
+        plan: isAdmin ? "premium" : "free", planExpiresAt: null,
+        banned: false, apiKeys: [], createdAt: now() };
+      db.users[user.id] = user;
+      createSession(req, res, user.id);
       persist();
-      const origin = `${req.headers["x-forwarded-proto"] || "http"}://${req.headers.host}`;
-      return sendJson(res, 201, { alias, url: target, geoRedirects,
-        shortUrl: `${origin}/${alias}` });
+      return sendJson(res, 201, { user: publicUser(user) });
     }
 
-    if (pathname === "/api/links" && req.method === "GET") {
-      if (!authorised(req)) return sendJson(res, 401, { error: "Unauthorised" });
-      return sendJson(res, 200, { links: db.links });
+    if (pathname === "/api/auth/login" && method === "POST") {
+      if (rateLimited("login:" + clientIp(req), 20, 900000))
+        return fail(res, 429, "Too many login attempts. Try again later.");
+      const body = await readBody(req);
+      const user = findUserByEmail(body.email);
+      if (!user || !verifyPassword(String(body.password || ""), user.passwordHash))
+        return fail(res, 401, "Wrong email or password.");
+      if (user.banned) return fail(res, 403, "This account has been banned.");
+      createSession(req, res, user.id);
+      persist();
+      return sendJson(res, 200, { user: publicUser(user) });
     }
 
-    const statsMatch = pathname.match(/^\/api\/stats\/([a-z0-9_-]+)$/i);
-    if (statsMatch && req.method === "GET") {
-      if (!authorised(req)) return sendJson(res, 401, { error: "Unauthorised" });
-      const alias = statsMatch[1].toLowerCase();
-      if (!db.links[alias]) return sendJson(res, 404, { error: "Not found" });
-      return sendJson(res, 200, { alias, ...summarise(db.links[alias]) });
+    if (pathname === "/api/auth/logout" && method === "POST") {
+      const token = parseCookies(req).sniplink_session;
+      if (token) delete db.sessions[sha256(token)];
+      res.setHeader("Set-Cookie", sessionCookie(req, "", 0));
+      persist();
+      return sendJson(res, 200, { ok: true });
     }
 
-    const deleteMatch = pathname.match(/^\/api\/links\/([a-z0-9_-]+)$/i);
-    if (deleteMatch && req.method === "DELETE") {
-      if (!authorised(req)) return sendJson(res, 401, { error: "Unauthorised" });
-      const alias = deleteMatch[1].toLowerCase();
-      if (!db.links[alias]) return sendJson(res, 404, { error: "Not found" });
-      delete db.links[alias]; persist();
-      return sendJson(res, 200, { deleted: alias });
+    if (pathname === "/api/me" && method === "GET") {
+      const user = currentUser(req);
+      return sendJson(res, 200, { user: publicUser(user) });
     }
 
-    // Static files (whitelist, no directory traversal)
+    if (pathname === "/api/auth/forgot" && method === "POST") {
+      if (rateLimited("forgot:" + clientIp(req), 10, 3600000))
+        return fail(res, 429, "Too many requests. Try again later.");
+      const body = await readBody(req);
+      const user = findUserByEmail(body.email);
+      let devResetUrl = null;
+      if (user && !user.banned) {
+        const token = crypto.randomBytes(32).toString("hex");
+        db.resets[sha256(token)] = { userId: user.id, expiresAt: now() + 3600000 };
+        persist();
+        const resetUrl = `${originOf(req)}/#/reset?token=${token}`;
+        const sent = await sendEmail(user.email, "Reset your SnipLink password",
+          `<p>Hi ${user.name},</p><p>Reset your password here (valid 1 hour):</p>` +
+          `<p><a href="${resetUrl}">${resetUrl}</a></p>` +
+          `<p>If you didn't request this, ignore this email.</p>`);
+        if (!sent && process.env.ALLOW_DEV_RESET_LINK === "1") devResetUrl = resetUrl;
+      }
+      // Always succeed — never reveal whether the email exists.
+      return sendJson(res, 200, { ok: true,
+        message: "If that email has an account, a reset link is on its way.",
+        ...(devResetUrl ? { devResetUrl } : {}) });
+    }
+
+    if (pathname === "/api/auth/reset" && method === "POST") {
+      const body = await readBody(req);
+      const record = db.resets[sha256(String(body.token || ""))];
+      if (!record || record.expiresAt < now())
+        return fail(res, 400, "This reset link is invalid or has expired.");
+      if (String(body.password || "").length < 8)
+        return fail(res, 400, "Password must be at least 8 characters.");
+      const user = db.users[record.userId];
+      if (!user) return fail(res, 400, "Account not found.");
+      user.passwordHash = hashPassword(String(body.password));
+      delete db.resets[sha256(String(body.token))];
+      for (const [k, s] of Object.entries(db.sessions))
+        if (s.userId === user.id) delete db.sessions[k];
+      persist();
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // ----- guest shorten (landing page, TinyURL-style) -----
+    if (pathname === "/api/guest/shorten" && method === "POST") {
+      if (rateLimited("guest:" + clientIp(req), 20, 86400000))
+        return fail(res, 429, "Guest limit reached. Create a free account for more links.");
+      const body = await readBody(req);
+      const link = createLink(null, { url: body.url });
+      return sendJson(res, 201, { link: publicLink(req, link) });
+    }
+
+    // ----- my links -----
+    const user = currentUser(req);
+    const requireUser = () => {
+      if (!user) { fail(res, 401, "Log in first."); return false; }
+      if (user.banned) { fail(res, 403, "This account has been banned."); return false; }
+      return true;
+    };
+
+    if (pathname === "/api/links" && method === "POST") {
+      if (!requireUser()) return;
+      const body = await readBody(req);
+      const link = createLink(user, body);
+      return sendJson(res, 201, { link: publicLink(req, link) });
+    }
+    if (pathname === "/api/bulk" && method === "POST") {
+      if (!requireUser()) return;
+      premiumOnly(user, "Bulk shortening");
+      const body = await readBody(req);
+      const urls = Array.isArray(body.urls) ? body.urls.slice(0, 100) : [];
+      if (!urls.length) return fail(res, 400, "Send a list of URLs.");
+      const created = [], errors = [];
+      for (const u of urls) {
+        try { created.push(publicLink(req, createLink(user, { url: u }))); }
+        catch (e) { errors.push({ url: u, error: e.message }); }
+      }
+      return sendJson(res, 201, { links: created, errors });
+    }
+    if (pathname === "/api/my/links" && method === "GET") {
+      if (!requireUser()) return;
+      const mine = Object.values(db.links)
+        .filter((l) => l.ownerId === user.id)
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .map((l) => publicLink(req, l));
+      return sendJson(res, 200, { links: mine, plan: publicUser(user).plan });
+    }
+
+    const myLink = pathname.match(/^\/api\/my\/links\/([a-z0-9_-]+)(\/stats)?$/i);
+    if (myLink) {
+      if (!requireUser()) return;
+      const link = db.links[myLink[1].toLowerCase()];
+      if (!link || (link.ownerId !== user.id && user.role !== "admin"))
+        return fail(res, 404, "Link not found.");
+      if (myLink[2] && method === "GET")
+        return sendJson(res, 200, summarise(link, isPremium(user)));
+      if (method === "DELETE") {
+        delete db.links[link.alias]; persist();
+        return sendJson(res, 200, { deleted: link.alias });
+      }
+      if (method === "PATCH") {
+        premiumOnly(user, "Link editing");
+        const body = await readBody(req);
+        if (body.url) link.url = validUrl(body.url);
+        if (body.title !== undefined) link.title = body.title ? String(body.title).slice(0, 120) : null;
+        if (body.tags !== undefined) link.tags = Array.isArray(body.tags) ? body.tags.slice(0, 10).map(String) : [];
+        if (body.geoRedirects !== undefined) link.geoRedirects = normaliseGeoRedirects(body.geoRedirects);
+        if (body.expiresAt !== undefined)
+          link.expiresAt = body.expiresAt ? Date.parse(body.expiresAt) : null;
+        if (body.clickLimit !== undefined)
+          link.clickLimit = body.clickLimit ? Number(body.clickLimit) : null;
+        if (body.password !== undefined)
+          link.passwordHash = body.password ? hashPassword(String(body.password)) : null;
+        persist();
+        return sendJson(res, 200, { link: publicLink(req, link) });
+      }
+    }
+
+    // ----- QR codes (premium) -----
+    const qrMatch = pathname.match(/^\/api\/qr\/([a-z0-9_-]+)$/i);
+    if (qrMatch && method === "GET") {
+      if (!requireUser()) return;
+      premiumOnly(user, "QR codes");
+      const link = db.links[qrMatch[1].toLowerCase()];
+      if (!link) return fail(res, 404, "Link not found.");
+      const target = `https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=` +
+        encodeURIComponent(`${originOf(req)}/${link.alias}`);
+      res.writeHead(302, { Location: target });
+      return res.end();
+    }
+
+    // ----- API keys (premium) -----
+    if (pathname === "/api/api-keys" && method === "GET") {
+      if (!requireUser()) return;
+      return sendJson(res, 200, { keys: (user.apiKeys || [])
+        .map((k) => ({ id: k.id, label: k.label, createdAt: k.createdAt })) });
+    }
+    if (pathname === "/api/api-keys" && method === "POST") {
+      if (!requireUser()) return;
+      premiumOnly(user, "API access");
+      const body = await readBody(req);
+      const key = "snip_" + crypto.randomBytes(24).toString("hex");
+      user.apiKeys = user.apiKeys || [];
+      user.apiKeys.push({ id: id(), label: String(body.label || "API key").slice(0, 60),
+        hash: sha256(key), createdAt: now() });
+      persist();
+      return sendJson(res, 201, { key, note: "Copy it now — it won't be shown again." });
+    }
+    const keyMatch = pathname.match(/^\/api\/api-keys\/([\w-]+)$/);
+    if (keyMatch && method === "DELETE") {
+      if (!requireUser()) return;
+      user.apiKeys = (user.apiKeys || []).filter((k) => k.id !== keyMatch[1]);
+      persist();
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // ----- checkout -----
+    if (pathname === "/api/checkout" && method === "POST") {
+      if (!requireUser()) return;
+      const body = await readBody(req);
+      const plan = body.plan === "yearly" ? "yearly" : "monthly";
+      const checkoutUrl = body.provider === "paystack"
+        ? await paystackCheckout(req, user, plan)
+        : await stripeCheckout(req, user, plan);
+      return sendJson(res, 200, { checkoutUrl });
+    }
+    if (pathname === "/api/checkout/verify" && method === "GET") {
+      if (!requireUser()) return;
+      const ok = url.searchParams.get("provider") === "paystack"
+        ? await paystackVerify(url.searchParams.get("reference") || "")
+        : await stripeVerify(url.searchParams.get("session_id") || "");
+      return sendJson(res, 200, { paid: ok, user: publicUser(user) });
+    }
+    if (pathname === "/api/webhooks/stripe" && method === "POST") {
+      const raw = await readBody(req, true);
+      const secret = process.env.STRIPE_WEBHOOK_SECRET;
+      if (secret) {
+        const sig = String(req.headers["stripe-signature"] || "");
+        const parts = Object.fromEntries(sig.split(",").map((p) => p.split("=")));
+        const expected = crypto.createHmac("sha256", secret)
+          .update(`${parts.t}.${raw}`).digest("hex");
+        if (!parts.v1 || !crypto.timingSafeEqual(
+            Buffer.from(expected), Buffer.from(parts.v1)))
+          return fail(res, 400, "Bad signature");
+      }
+      const event = JSON.parse(raw);
+      if (event.type === "checkout.session.completed") {
+        const s = event.data.object;
+        const buyer = db.users[s.metadata?.userId];
+        if (buyer && !db.payments.some((p) => p.reference === s.id))
+          activatePremium(buyer, s.metadata.plan || "monthly", "stripe", s.id);
+      }
+      return sendJson(res, 200, { received: true });
+    }
+    if (pathname === "/api/webhooks/paystack" && method === "POST") {
+      const raw = await readBody(req, true);
+      const secret = process.env.PAYSTACK_SECRET_KEY;
+      if (secret) {
+        const expected = crypto.createHmac("sha512", secret).update(raw).digest("hex");
+        if (expected !== req.headers["x-paystack-signature"])
+          return fail(res, 400, "Bad signature");
+      }
+      const event = JSON.parse(raw);
+      if (event.event === "charge.success") {
+        const d = event.data;
+        const buyer = db.users[d.metadata?.userId];
+        if (buyer && !db.payments.some((p) => p.reference === d.reference))
+          activatePremium(buyer, d.metadata.plan || "monthly", "paystack", d.reference);
+      }
+      return sendJson(res, 200, { received: true });
+    }
+
+    // ----- admin -----
+    if (pathname.startsWith("/api/admin/")) {
+      if (!user || user.role !== "admin") return fail(res, 403, "Admins only.");
+      if (pathname === "/api/admin/overview" && method === "GET") {
+        const users = Object.values(db.users);
+        const links = Object.values(db.links);
+        return sendJson(res, 200, {
+          users: users.length,
+          premiumUsers: users.filter(isPremium).length,
+          bannedUsers: users.filter((u) => u.banned).length,
+          links: links.length,
+          bannedLinks: links.filter((l) => l.banned).length,
+          totalClicks: links.reduce((s, l) => s + (l.clicks || 0), 0),
+          revenue: db.payments.reduce((s, p) => s + (p.amount || 0), 0),
+          payments: db.payments.slice(-20).reverse(),
+        });
+      }
+      if (pathname === "/api/admin/users" && method === "GET") {
+        return sendJson(res, 200, { users: Object.values(db.users)
+          .sort((a, b) => b.createdAt - a.createdAt)
+          .map((u) => ({ ...publicUser(u),
+            linkCount: Object.values(db.links).filter((l) => l.ownerId === u.id).length,
+            totalClicks: Object.values(db.links)
+              .filter((l) => l.ownerId === u.id)
+              .reduce((s, l) => s + (l.clicks || 0), 0) })) });
+      }
+      if (pathname === "/api/admin/links" && method === "GET") {
+        return sendJson(res, 200, { links: Object.values(db.links)
+          .sort((a, b) => b.createdAt - a.createdAt)
+          .map((l) => ({ ...publicLink(req, l),
+            ownerEmail: l.ownerId && db.users[l.ownerId]
+              ? db.users[l.ownerId].email : "guest" })) });
+      }
+      const adminUser = pathname.match(/^\/api\/admin\/users\/([\w-]+)\/(ban|unban|grant-premium|revoke-premium)$/);
+      if (adminUser && method === "POST") {
+        const target = db.users[adminUser[1]];
+        if (!target) return fail(res, 404, "User not found.");
+        if (target.role === "admin" && adminUser[2] === "ban")
+          return fail(res, 400, "You can't ban an admin.");
+        if (adminUser[2] === "ban") {
+          target.banned = true;
+          for (const [k, s] of Object.entries(db.sessions))
+            if (s.userId === target.id) delete db.sessions[k];
+        }
+        if (adminUser[2] === "unban") target.banned = false;
+        if (adminUser[2] === "grant-premium") {
+          target.plan = "premium";
+          target.planExpiresAt = Math.max(now(), target.planExpiresAt || 0) + 30 * 86400000;
+        }
+        if (adminUser[2] === "revoke-premium") {
+          target.plan = "free"; target.planExpiresAt = null;
+        }
+        persist();
+        return sendJson(res, 200, { user: publicUser(target) });
+      }
+      const adminLink = pathname.match(/^\/api\/admin\/links\/([a-z0-9_-]+)\/(ban|unban)$/i);
+      if (adminLink && method === "POST") {
+        const link = db.links[adminLink[1].toLowerCase()];
+        if (!link) return fail(res, 404, "Link not found.");
+        link.banned = adminLink[2] === "ban";
+        persist();
+        return sendJson(res, 200, { link: publicLink(req, link) });
+      }
+      const adminDeleteLink = pathname.match(/^\/api\/admin\/links\/([a-z0-9_-]+)$/i);
+      if (adminDeleteLink && method === "DELETE") {
+        const alias = adminDeleteLink[1].toLowerCase();
+        if (!db.links[alias]) return fail(res, 404, "Link not found.");
+        delete db.links[alias]; persist();
+        return sendJson(res, 200, { deleted: alias });
+      }
+      return fail(res, 404, "Unknown admin endpoint.");
+    }
+
+    // ----- legacy API (v1 compatibility) -----
+    if (pathname === "/api/shorten" && method === "POST") {
+      if (!requireUser()) return;
+      const body = await readBody(req);
+      const link = createLink(user, body);
+      return sendJson(res, 201, { alias: link.alias, url: link.url,
+        geoRedirects: link.geoRedirects,
+        shortUrl: `${originOf(req)}/${link.alias}` });
+    }
+    const legacyStats = pathname.match(/^\/api\/stats\/([a-z0-9_-]+)$/i);
+    if (legacyStats && method === "GET") {
+      if (!requireUser()) return;
+      const link = db.links[legacyStats[1].toLowerCase()];
+      if (!link || (link.ownerId !== user.id && user.role !== "admin"))
+        return fail(res, 404, "Link not found.");
+      return sendJson(res, 200, summarise(link, isPremium(user)));
+    }
+
+    // ----- static files -----
     const staticFiles = { "/": "index.html", "/index.html": "index.html",
       "/styles.css": "styles.css", "/app.js": "app.js", "/links.json": "links.json" };
-    if (staticFiles[pathname]) {
+    if (staticFiles[pathname] && method === "GET") {
       const file = path.join(ROOT, staticFiles[pathname]);
-      res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "text/plain" });
+      res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "text/plain",
+        "X-Content-Type-Options": "nosniff" });
       return res.end(fs.readFileSync(file));
     }
 
-    // Short-link redirect: /<alias>
+    // ----- short-link redirect -----
     const alias = pathname.slice(1).toLowerCase();
     const link = db.links[alias];
-    if (link && /^[a-z0-9][a-z0-9_-]*$/.test(alias)) {
-      if (link.expiresAt && Date.now() > link.expiresAt)
+    if (link && /^[a-z0-9][a-z0-9_-]*$/.test(alias) && method === "GET") {
+      const owner = link.ownerId ? db.users[link.ownerId] : null;
+      if (link.banned || (owner && owner.banned))
+        return sendJson(res, 403, { error: "This link has been disabled." });
+      if (link.expiresAt && now() > link.expiresAt)
         return sendJson(res, 410, { error: "This link has expired." });
-      const geo = await getGeo(req, link);
+      if (link.clickLimit && (link.clicks || 0) >= link.clickLimit)
+        return sendJson(res, 410, { error: "This link has reached its click limit." });
+      if (link.passwordHash) {
+        res.writeHead(200, { "Content-Type": MIME[".html"] });
+        return res.end(passwordPage(alias));
+      }
+      const geo = await getGeo(req);
       const destination = resolveDestination(link, geo);
-      await recordClick(req, url, link, geo, destination);
+      recordClick(req, url, link, geo, destination);
       persist();
       res.writeHead(302, { Location: destination.url, "Cache-Control": "no-store" });
       return res.end();
+    }
+    const unlock = pathname.match(/^\/([a-z0-9_-]+)\/unlock$/i);
+    if (unlock && method === "POST") {
+      const target = db.links[unlock[1].toLowerCase()];
+      if (!target || !target.passwordHash) return fail(res, 404, "Link not found.");
+      const body = await readBody(req);
+      if (!verifyPassword(String(body.password || ""), target.passwordHash))
+        return fail(res, 401, "Wrong password.");
+      const geo = await getGeo(req);
+      const destination = resolveDestination(target, geo);
+      recordClick(req, url, target, geo, destination);
+      persist();
+      return sendJson(res, 200, { url: destination.url });
     }
 
     res.writeHead(404, { "Content-Type": MIME[".html"] });
     return res.end(fs.readFileSync(path.join(ROOT, "404.html")));
   } catch (err) {
-    return sendJson(res, 400, { error: err.message || "Bad request" });
+    return fail(res, err.status || 400,
+      err.code === "PREMIUM_REQUIRED" ? err.message : (err.message || "Bad request"));
   }
 });
 
+function passwordPage(alias) {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Password required — SnipLink</title>
+<style>body{font-family:system-ui,sans-serif;background:#dff2fa;color:#17303f;
+display:grid;place-items:center;min-height:100vh;margin:0}
+.card{background:#fff;padding:32px;border-radius:18px;max-width:360px;width:90%;
+box-shadow:0 12px 32px rgba(27,79,114,.12)}input{width:100%;padding:12px;
+border:1.5px solid #dce8ee;border-radius:10px;box-sizing:border-box}
+button{width:100%;padding:13px;margin-top:14px;background:#1b4f72;color:#fff;
+border:0;border-radius:10px;font-weight:700;cursor:pointer}
+.err{color:#b3261e}</style></head><body><div class="card">
+<h2>🔒 Password required</h2><p>This link is password-protected.</p>
+<form id="f"><input type="password" id="p" placeholder="Password" required>
+<button>Continue</button><p class="err" id="e"></p></form></div>
+<script>document.getElementById('f').addEventListener('submit',async(ev)=>{
+ev.preventDefault();
+const r=await fetch('/${alias}/unlock',{method:'POST',
+headers:{'Content-Type':'application/json'},
+body:JSON.stringify({password:document.getElementById('p').value})});
+const d=await r.json();
+if(r.ok)location.replace(d.url);
+else document.getElementById('e').textContent=d.error||'Wrong password.';});
+</script></body></html>`;
+}
+
 if (require.main === module) {
-  server.listen(PORT, () => console.log(`SnipLink running on http://localhost:${PORT}`));
+  server.listen(PORT, () =>
+    console.log(`SnipLink running on http://localhost:${PORT}`));
 }
 module.exports = server;

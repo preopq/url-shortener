@@ -1,151 +1,126 @@
-# 🔗 SnipLink — URL Shortener
+# 🔗 SnipLink — URL Shortener SaaS
 
-A complete, ready-to-deploy URL shortener. Push it to GitHub, turn on GitHub Pages, and it's live — free, with no server and no database.
+A complete, sellable URL shortener in the style of TinyURL: landing page,
+accounts, Free vs Premium plans, card/Naira payments, per-link analytics,
+geo redirects, and an admin panel where the owner oversees every user and link.
 
-## Deploy on GitHub in ~2 minutes
+Zero dependencies. Node 18+. One command to run: `npm start`.
 
-1. Create a new repository on GitHub (for example `url-shortener`). Don't add a README — this project already has one.
-2. Upload everything in this folder to the repository (drag-and-drop works), or push with git:
+## Features
 
-   ```bash
-   git init
-   git add .
-   git commit -m "SnipLink URL shortener"
-   git branch -M main
-   git remote add origin https://github.com/YOUR-USERNAME/url-shortener.git
-   git push -u origin main
-   ```
+**Everyone**
+- Shorten links instantly from the landing page (guest mode)
+- Clean short links with fast redirects
 
-3. In the repo, go to **Settings → Pages → Build and deployment → Source** and choose **GitHub Actions**.
-4. Wait for the **Deploy to GitHub Pages** workflow (Actions tab) to finish — about a minute.
-5. Your shortener is live at `https://YOUR-USERNAME.github.io/url-shortener/`.
+**Free plan** ($0)
+- Account with your own link dashboard
+- 25 links/month, basic click counts, links never expire
 
-> Tip: name the repo `YOUR-USERNAME.github.io` and it lives at the root: `https://YOUR-USERNAME.github.io/`.
+**Premium plan** ($9/month · $79/year · ₦5,000/month · ₦45,000/year — all configurable)
+- Unlimited links + custom aliases
+- 🌍 Geo redirects — different destination per country / region / city / continent
+- 📊 Full analytics — country, city, referrer, UTM, device, browser, daily trends, unique visitors
+- 📱 QR codes · 🔒 password-protected links · expiry dates · click limits
+- ⚡ Bulk shortening (100 at once) · 🔑 API access with API keys
+- Titles, tags and link editing
 
-## How links work
+**Accounts**
+- Sign up, log in, log out, forgot-password with emailed reset link
+- Passwords hashed with scrypt, sessions in httpOnly cookies
 
-GitHub Pages is static hosting, so SnipLink gives you two kinds of link:
+**Payments**
+- Stripe Checkout (USD, worldwide cards) and Paystack (NGN) built in
+- Webhooks + return-URL verification both activate Premium automatically
 
-| Link type | Example | Setup |
-|---|---|---|
-| **Instant link** | `…/url-shortener/?r=eyJ1Ijoi…` | None. Works for anyone immediately; the destination travels inside the link. |
-| **Clean link** | `…/url-shortener/my-link` | Add one line to `links.json`, commit, done. |
+**Admin panel** (owner only)
+- Overview: users, premium users, links, clicks, revenue, recent payments
+- Every user: plan, link count, clicks — grant/revoke Premium, ban/unban
+- Every link: owner, destination, clicks — ban/unban/delete
 
-To publish a clean link, add an entry to `links.json`:
-
-```json
-{
-  "links": {
-    "github": "https://github.com",
-    "my-link": "https://example.com/a/very/long/page"
-  }
-}
-```
-
-The app generates this entry for you, and the **Download updated links.json** button produces a ready-to-commit file containing all your links. GitHub Pages redeploys automatically on every push, so new clean links go live in about a minute.
-
-### 🌍 Geo redirects
-
-One short link, different destination per location. Add geo rules in the app (country code, optional region/city, destination), or write them directly in `links.json`:
-
-```json
-{
-  "links": {
-    "promo": {
-      "url": "https://example.com/global",
-      "geo": {
-        "NG": "https://example.com/nigeria",
-        "NG/Lagos": "https://example.com/lagos",
-        "NG/Lagos/Ikeja": "https://example.com/ikeja",
-        "GH": "https://example.com/ghana",
-        "continent:AF": "https://example.com/africa"
-      }
-    }
-  }
-}
-```
-
-Most specific match wins: **city → region → country → continent → default URL**. So a visitor in Ikeja gets the Ikeja page, someone elsewhere in Lagos gets the Lagos page, other Nigerians get the Nigeria page, other Africans get the Africa page, and everyone else gets the global page.
-
-Geo redirects work in all three modes: instant links (rules travel inside the link), GitHub Pages clean links (visitor location is looked up in the browser), and the backend (location from CDN headers, or `GEO_LOOKUP=1`).
-
-### Features
-
-- Custom aliases or auto-generated short codes
-- Copy-to-clipboard, link history, search, delete
-- Export / import your links as JSON
-- Works on user sites and project sites, mobile-friendly
-- No dependencies, no build step, no tracking
-
-## Optional: full backend with click stats
-
-Want clean links created instantly for everyone, plus click counts and expiry dates? Run the included zero-dependency Node server:
+## Quick start
 
 ```bash
 npm start          # http://localhost:3000
+npm test           # full smoke test suite
 ```
 
-API:
+1. Set `ADMIN_EMAIL=you@example.com` before first run.
+2. Sign up with that email — you become admin + Premium automatically.
+3. Open **Admin** in the top nav to oversee users and links.
+
+## Deploy it (sellable setup)
+
+Accounts, payments and analytics need the backend, so deploy the Node app —
+GitHub Pages alone only serves the static landing page. Render blueprint included:
+
+1. Push this repo to GitHub.
+2. On [Render](https://render.com): **New → Blueprint**, select the repo.
+   `render.yaml` provisions the service with a persistent disk for the database.
+3. Set the environment variables below in the Render dashboard.
+4. Point your domain (e.g. `go.yourdomain.com`) at the service and set `BASE_URL`.
+
+A `Dockerfile` is included for any other host (Railway, Fly.io, a VPS…).
+
+### Environment variables
+
+| Variable | Purpose |
+|---|---|
+| `ADMIN_EMAIL` | This email becomes admin + Premium on sign-up |
+| `BASE_URL` | Public URL, e.g. `https://go.example.com` (used in emails/checkout) |
+| `STRIPE_SECRET_KEY` | Enables Stripe checkout (USD) |
+| `STRIPE_WEBHOOK_SECRET` | Verifies Stripe webhooks → point Stripe at `POST /api/webhooks/stripe` |
+| `PAYSTACK_SECRET_KEY` | Enables Paystack checkout (NGN); webhook → `POST /api/webhooks/paystack` |
+| `RESEND_API_KEY` + `MAIL_FROM` | Sends password-reset emails via Resend |
+| `GEO_LOOKUP=1` | IP-geolocation fallback when no CDN geo headers |
+| `PREMIUM_MONTHLY_USD` / `PREMIUM_YEARLY_USD` | Stripe prices (default 9 / 79) |
+| `PREMIUM_MONTHLY_NGN` / `PREMIUM_YEARLY_NGN` | Paystack prices (default 5000 / 45000) |
+| `FREE_LINK_LIMIT` | Free links per month (default 25) |
+| `ALLOW_DEV_RESET_LINK=1` | Local dev only: return reset link in API response |
+
+**Getting paid:** create a [Stripe](https://stripe.com) and/or
+[Paystack](https://paystack.com) account, copy the secret keys into the env
+vars, and add the webhook URLs above in each dashboard. Until keys are set,
+the pricing page still shows, and checkout returns a clear "not configured"
+message. You can also grant Premium manually from the admin panel (e.g. for
+bank-transfer customers).
+
+## API
 
 ```bash
-# Create a link
-curl -X POST localhost:3000/api/shorten \
-  -H 'Content-Type: application/json' \
-  -d '{"url":"https://example.com/long/page","alias":"my-link"}'
+# Register / login (session cookie)
+curl -X POST localhost:3000/api/auth/register -H 'Content-Type: application/json' \
+  -d '{"name":"Ada","email":"ada@example.com","password":"password123"}'
 
-# Create a geo-redirect link (different destination per country/region/city)
-curl -X POST localhost:3000/api/shorten \
-  -H 'Content-Type: application/json' \
+# Create a link (Premium: custom alias + geo redirects)
+curl -X POST localhost:3000/api/links -H 'Content-Type: application/json' \
+  -H 'x-api-key: snip_…' \
   -d '{"url":"https://example.com/global","alias":"promo",
        "geoRedirects":{"NG":"https://example.com/nigeria",
                        "NG/Lagos":"https://example.com/lagos",
-                       "GH":"https://example.com/ghana",
-                       "continent:AF":"https://example.com/africa"}}'
+                       "GH":"https://example.com/ghana"}}'
 
-# List links with click counts
-curl localhost:3000/api/links
-
-# Full analytics for one link: geo, referrers, UTM, devices
-curl localhost:3000/api/stats/my-link
-
-# Delete a link
-curl -X DELETE localhost:3000/api/links/my-link
+# Stats
+curl localhost:3000/api/my/links/promo/stats -H 'x-api-key: snip_…'
 ```
 
-### Analytics collected
-
-Every backend redirect records: **country, region and city** (plus coordinates when the CDN provides them), **referrer** (full URL and host, or "Direct"), **UTM source/medium/campaign** from the short link, device, browser, OS, language, timestamp, and a hashed visitor ID for unique-visitor counts. `GET /api/stats/<alias>` returns totals, unique visitors, breakdowns by country/region/city/referrer/UTM/device/browser/OS, and the 50 most recent clicks. The last 1,000 clicks per link are kept.
-
-- Geo data comes from CDN headers (Cloudflare, Vercel) automatically. On a plain host like Render, set `GEO_LOOKUP=1` to fall back to an IP-geolocation lookup.
-- Raw IP addresses are never stored — only a salted hash (`IP_SALT`).
-- Set `ANALYTICS=off` to collect nothing but the click count.
-- Note: GitHub Pages (static) links cannot collect analytics — there's no server to record the click. Analytics needs the backend.
-
-- Set `ADMIN_TOKEN` to require `Authorization: Bearer <token>` for creating, listing and deleting links, and for viewing stats.
-- Add `"expiresAt": "2027-01-01"` when creating a link to make it expire.
-- Data is stored in `data/links-db.json`.
-- Deploy it anywhere Node runs: a `Dockerfile` and a Render blueprint (`render.yaml`) are included. On Render, choose **New → Blueprint** and point it at your repo.
-
-Note: on free/ephemeral hosts the JSON data file can reset on redeploy. For a permanent public service, swap the file store in `server.js` for a hosted database.
+Geo rules: most specific match wins — city → region → country → continent → default.
 
 ## Project structure
 
 ```
-index.html      Shortener UI
-app.js          Shortening, history, import/export
-styles.css      Styling (sky blue & carton)
-404.html        Clean-link redirect handler for GitHub Pages
-links.json      Published clean links — edit this
-server.js       Optional backend (API, stats, expiry)
-.github/workflows/pages.yml   Auto-deploy to GitHub Pages
+index.html   App shell (landing, pricing, auth, dashboard, admin)
+app.js       Frontend (hash routing, no build step)
+styles.css   Sky blue & carton theme
+server.js    Backend: auth, plans, payments, analytics, admin (zero deps)
+404.html     Clean-link redirect for static hosting
+links.json   Published clean links for GitHub Pages mode
+render.yaml  One-click Render deploy with persistent disk
+test/        Smoke tests (auth, plan gates, geo, admin bans…)
 ```
 
-## Test
-
-```bash
-npm test
-```
+Data lives in `data/links-db.json`. That's fine for launch; when you outgrow
+it, swap the JSON store for Postgres — all access goes through `persist()`.
 
 ## Licence
 
-MIT — use it, fork it, make it yours.
+MIT.

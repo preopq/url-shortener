@@ -2,9 +2,27 @@ services:
   - type: web
     name: sniplink
     runtime: node
-    plan: free
+    plan: starter
     buildCommand: "true"
     startCommand: node server.js
+    disk:
+      name: sniplink-data
+      mountPath: /opt/render/project/src/data
+      sizeGB: 1
     envVars:
-      - key: ADMIN_TOKEN
-        generateValue: true
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: BASE_URL
+        sync: false
+      - key: GEO_LOOKUP
+        value: "1"
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: PAYSTACK_SECRET_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false

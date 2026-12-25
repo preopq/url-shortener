@@ -4,120 +4,199 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-process.env.DB_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "sniplink-")), "db.json");
+process.env.DB_FILE = path.join(
+  fs.mkdtempSync(path.join(os.tmpdir(), "sniplink-")), "db.json");
+process.env.ADMIN_EMAIL = "admin@example.com";
+process.env.ALLOW_DEV_RESET_LINK = "1";
 const server = require("../server.js");
+
+let cookie = "";
+async function call(base, method, urlPath, body, headers = {}) {
+  const res = await fetch(base + urlPath, {
+    method, redirect: "manual",
+    headers: { "Content-Type": "application/json",
+      ...(cookie ? { Cookie: cookie } : {}), ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const setCookie = res.headers.get("set-cookie");
+  if (setCookie) cookie = setCookie.split(";")[0];
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* html */ }
+  return { status: res.status, json, text, headers: res.headers };
+}
 
 (async () => {
   await new Promise((r) => server.listen(0, r));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    const home = await fetch(base + "/");
+    // landing + plans
+    const home = await call(base, "GET", "/");
     assert.equal(home.status, 200);
-    assert.match(await home.text(), /SnipLink/);
+    assert.match(home.text, /SnipLink/);
+    const plans = await call(base, "GET", "/api/plans");
+    assert.equal(plans.json.premium.prices.monthly.usd, 9);
 
-    const created = await fetch(base + "/api/shorten", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: "example.com/a/long/page?x=1", alias: "demo" }),
-    });
-    assert.equal(created.status, 201);
-    const body = await created.json();
-    assert.equal(body.shortUrl, base + "/demo");
+    // guest shorten works, premium features don't
+    const guest = await call(base, "POST", "/api/guest/shorten",
+      { url: "example.com/guest-page" });
+    assert.equal(guest.status, 201);
+    const guestRedirect = await call(base, "GET",
+      "/" + guest.json.link.alias);
+    assert.equal(guestRedirect.status, 302);
+    assert.equal(guestRedirect.headers.get("location"),
+      "https://example.com/guest-page");
 
-    const redirect = await fetch(base + "/demo?utm_source=instagram&utm_campaign=launch", {
-      redirect: "manual",
-      headers: {
-        Referer: "https://www.instagram.com/p/abc/",
-        "CF-IPCountry": "NG",
-        "CF-Region": "Lagos",
-        "CF-IPCity": "Ikeja",
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1",
-        "Accept-Language": "en-NG,en;q=0.9",
-      },
-    });
-    assert.equal(redirect.status, 302);
-    assert.equal(redirect.headers.get("location"), "https://example.com/a/long/page?x=1");
+    // register free user
+    cookie = "";
+    const reg = await call(base, "POST", "/api/auth/register",
+      { name: "Free User", email: "free@example.com", password: "password123" });
+    assert.equal(reg.status, 201);
+    assert.equal(reg.json.user.plan, "free");
+    assert.ok(cookie.includes("sniplink_session"));
 
-    const conflict = await fetch(base + "/api/shorten", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: "https://other.example.org/", alias: "demo" }),
-    });
-    assert.equal(conflict.status, 409);
+    const dup = await call(base, "POST", "/api/auth/register",
+      { name: "Dup", email: "free@example.com", password: "password123" });
+    assert.equal(dup.status, 409);
 
-    const bad = await fetch(base + "/api/shorten", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: "javascript:alert(1)" }),
-    });
-    assert.equal(bad.status, 400);
-
-    const list = await (await fetch(base + "/api/links")).json();
-    assert.equal(list.links.demo.clicks, 1);
-
-    const stats = await (await fetch(base + "/api/stats/demo")).json();
-    assert.equal(stats.clicks, 1);
-    assert.equal(stats.uniqueVisitors, 1);
-    assert.deepEqual(stats.byCountry[0], { value: "NG", clicks: 1 });
-    assert.deepEqual(stats.byCity[0], { value: "Ikeja", clicks: 1 });
-    assert.deepEqual(stats.byReferrer[0], { value: "www.instagram.com", clicks: 1 });
-    assert.deepEqual(stats.byUtmSource[0], { value: "instagram", clicks: 1 });
-    assert.deepEqual(stats.byDevice[0], { value: "Mobile", clicks: 1 });
-    assert.equal(stats.recentClicks[0].referrer, "https://www.instagram.com/p/abc/");
-    assert.ok(!JSON.stringify(stats).includes("127.0.0.1"), "raw IP must not be stored");
-
-    // Geo redirects: NG → Nigeria page, Lagos → Lagos page, Africa → Africa page, else global
-    const geoCreated = await fetch(base + "/api/shorten", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        url: "https://example.com/global",
-        alias: "promo",
-        geoRedirects: {
-          "NG": "https://example.com/nigeria",
-          "NG/Lagos": "https://example.com/lagos",
-          "NG/Lagos/Ikeja": "https://example.com/ikeja",
-          "GH": "https://example.com/ghana",
-          "continent:AF": "https://example.com/africa",
-        },
-      }),
-    });
-    assert.equal(geoCreated.status, 201);
-
-    const geoCases = [
-      [{ "CF-IPCountry": "NG", "CF-Region": "Lagos", "CF-IPCity": "Ikeja", "CF-IPContinent": "AF" },
-        "https://example.com/ikeja"],
-      [{ "CF-IPCountry": "NG", "CF-Region": "Lagos", "CF-IPCity": "Lekki", "CF-IPContinent": "AF" },
-        "https://example.com/lagos"],
-      [{ "CF-IPCountry": "NG", "CF-Region": "Abuja", "CF-IPContinent": "AF" },
-        "https://example.com/nigeria"],
-      [{ "CF-IPCountry": "GH", "CF-IPContinent": "AF" }, "https://example.com/ghana"],
-      [{ "CF-IPCountry": "KE", "CF-IPContinent": "AF" }, "https://example.com/africa"],
-      [{ "CF-IPCountry": "US", "CF-IPContinent": "NA" }, "https://example.com/global"],
-      [{}, "https://example.com/global"],
-    ];
-    for (const [headers, expected] of geoCases) {
-      const res = await fetch(base + "/promo", { redirect: "manual", headers });
-      assert.equal(res.status, 302);
-      assert.equal(res.headers.get("location"), expected,
-        `geo ${JSON.stringify(headers)} should go to ${expected}`);
+    // free user: basic shorten OK, premium features blocked
+    const basic = await call(base, "POST", "/api/links",
+      { url: "https://example.com/basic" });
+    assert.equal(basic.status, 201);
+    for (const [body, label] of [
+      [{ url: "https://example.com/x", alias: "custom1" }, "custom alias"],
+      [{ url: "https://example.com/x", geoRedirects: { NG: "https://example.com/ng" } }, "geo"],
+      [{ url: "https://example.com/x", password: "secret" }, "password"],
+      [{ url: "https://example.com/x", expiresAt: "2030-01-01" }, "expiry"],
+    ]) {
+      const blocked = await call(base, "POST", "/api/links", body);
+      assert.equal(blocked.status, 402, `${label} should be premium-only`);
     }
+    const bulkBlocked = await call(base, "POST", "/api/bulk",
+      { urls: ["https://example.com/a"] });
+    assert.equal(bulkBlocked.status, 402);
 
-    const promoStats = await (await fetch(base + "/api/stats/promo")).json();
-    assert.equal(promoStats.geoRedirects.length, 5);
-    assert.ok(promoStats.byDestination.some((d) => d.value === "https://example.com/lagos"));
-    assert.ok(promoStats.byMatchedRule.some((d) => d.value === "NG/Lagos/Ikeja"));
+    // click + basic stats for free, detailed withheld
+    await call(base, "GET", "/" + basic.json.link.alias, null,
+      { Referer: "https://www.google.com/", "CF-IPCountry": "NG" });
+    const freeStats = await call(base, "GET",
+      `/api/my/links/${basic.json.link.alias}/stats`);
+    assert.equal(freeStats.json.clicks, 1);
+    assert.equal(freeStats.json.byCountry, undefined);
 
-    const badGeo = await fetch(base + "/api/shorten", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: "https://example.com/", alias: "badgeo",
-        geoRedirects: [{ country: "Nigeria", url: "https://example.com/ng" }] }),
-    });
-    assert.equal(badGeo.status, 400);
+    // login wrong/right, forgot + reset
+    cookie = "";
+    const wrong = await call(base, "POST", "/api/auth/login",
+      { email: "free@example.com", password: "wrong-password" });
+    assert.equal(wrong.status, 401);
+    const forgot = await call(base, "POST", "/api/auth/forgot",
+      { email: "free@example.com" });
+    assert.equal(forgot.status, 200);
+    assert.ok(forgot.json.devResetUrl, "dev reset link expected");
+    const token = new URL(forgot.json.devResetUrl).hash.split("token=")[1];
+    const reset = await call(base, "POST", "/api/auth/reset",
+      { token, password: "newpassword456" });
+    assert.equal(reset.status, 200);
+    const login = await call(base, "POST", "/api/auth/login",
+      { email: "free@example.com", password: "newpassword456" });
+    assert.equal(login.status, 200);
+    const freeUserId = login.json.user.id;
 
-    const missing = await fetch(base + "/nope-not-real");
-    assert.equal(missing.status, 404);
+    // admin registers (ADMIN_EMAIL) and grants premium
+    cookie = "";
+    const admin = await call(base, "POST", "/api/auth/register",
+      { name: "Owner", email: "admin@example.com", password: "adminpass123" });
+    assert.equal(admin.json.user.role, "admin");
+    assert.equal(admin.json.user.plan, "premium");
+    const overview = await call(base, "GET", "/api/admin/overview");
+    assert.equal(overview.json.users, 2);
+    const grant = await call(base, "POST",
+      `/api/admin/users/${freeUserId}/grant-premium`);
+    assert.equal(grant.json.user.plan, "premium");
+
+    // now premium: custom alias + geo + password + stats
+    cookie = "";
+    await call(base, "POST", "/api/auth/login",
+      { email: "free@example.com", password: "newpassword456" });
+    const promo = await call(base, "POST", "/api/links", {
+      url: "https://example.com/global", alias: "promo",
+      title: "Promo", geoRedirects: {
+        NG: "https://example.com/nigeria",
+        "NG/Lagos": "https://example.com/lagos",
+        GH: "https://example.com/ghana" } });
+    assert.equal(promo.status, 201);
+    const lagos = await call(base, "GET", "/promo?utm_campaign=launch", null,
+      { "CF-IPCountry": "NG", "CF-Region": "Lagos", "CF-IPCity": "Ikeja",
+        Referer: "https://www.instagram.com/p/x/",
+        "User-Agent": "Mozilla/5.0 (iPhone) Safari" });
+    assert.equal(lagos.headers.get("location"), "https://example.com/lagos");
+    const ghana = await call(base, "GET", "/promo", null,
+      { "CF-IPCountry": "GH" });
+    assert.equal(ghana.headers.get("location"), "https://example.com/ghana");
+    const stats = await call(base, "GET", "/api/my/links/promo/stats");
+    assert.equal(stats.json.clicks, 2);
+    assert.equal(stats.json.byCountry[0].value, "NG");
+    assert.equal(stats.json.byReferrer[0].value, "www.instagram.com");
+    assert.ok(!JSON.stringify(stats.json).includes("127.0.0.1"));
+
+    // password link + unlock
+    const locked = await call(base, "POST", "/api/links",
+      { url: "https://example.com/secret", alias: "secret1", password: "open123" });
+    assert.equal(locked.status, 201);
+    const gate = await call(base, "GET", "/secret1");
+    assert.match(gate.text, /Password required/);
+    const badUnlock = await call(base, "POST", "/secret1/unlock",
+      { password: "nope" });
+    assert.equal(badUnlock.status, 401);
+    const unlock = await call(base, "POST", "/secret1/unlock",
+      { password: "open123" });
+    assert.equal(unlock.json.url, "https://example.com/secret");
+
+    // bulk + API key
+    const bulk = await call(base, "POST", "/api/bulk",
+      { urls: ["https://example.com/one", "https://example.com/two"] });
+    assert.equal(bulk.json.links.length, 2);
+    const keyRes = await call(base, "POST", "/api/api-keys", { label: "test" });
+    assert.ok(keyRes.json.key.startsWith("snip_"));
+    cookie = "";
+    const viaKey = await call(base, "POST", "/api/links",
+      { url: "https://example.com/via-api", alias: "viaapi" },
+      { "x-api-key": keyRes.json.key });
+    assert.equal(viaKey.status, 201);
+
+    // checkout without provider keys gives a clear error
+    await call(base, "POST", "/api/auth/login",
+      { email: "free@example.com", password: "newpassword456" });
+    const checkout = await call(base, "POST", "/api/checkout",
+      { provider: "stripe", plan: "monthly" });
+    assert.equal(checkout.status, 400);
+    assert.match(checkout.json.error, /not configured/);
+
+    // admin bans link, then user
+    cookie = "";
+    await call(base, "POST", "/api/auth/login",
+      { email: "admin@example.com", password: "adminpass123" });
+    const banLink = await call(base, "POST", "/api/admin/links/promo/ban");
+    assert.equal(banLink.json.link.banned, true);
+    const bannedHit = await call(base, "GET", "/promo");
+    assert.equal(bannedHit.status, 403);
+    await call(base, "POST", "/api/admin/links/promo/unban");
+    const banUser = await call(base, "POST",
+      `/api/admin/users/${freeUserId}/ban`);
+    assert.equal(banUser.json.user.banned, true);
+    cookie = "";
+    const bannedLogin = await call(base, "POST", "/api/auth/login",
+      { email: "free@example.com", password: "newpassword456" });
+    assert.equal(bannedLogin.status, 403);
+    const ownerBannedHit = await call(base, "GET", "/promo");
+    assert.equal(ownerBannedHit.status, 403);
+
+    // non-admin can't reach admin endpoints
+    cookie = "";
+    await call(base, "POST", "/api/auth/register",
+      { name: "Other", email: "other@example.com", password: "password123" });
+    const forbidden = await call(base, "GET", "/api/admin/users");
+    assert.equal(forbidden.status, 403);
 
     console.log("All smoke tests passed ✓");
   } finally {

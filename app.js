@@ -1,320 +1,796 @@
 "use strict";
+/* SnipLink frontend — landing, pricing, auth, dashboard, admin (hash routing).
+   Works against the Node backend. On GitHub Pages (static) the guest
+   shortener falls back to instant links so the page still functions. */
 
-// --- Geo-redirect helpers (shared logic with 404.html) ---
-// Rules: [{ country: "NG", region: "Lagos", city: "Ikeja", url: "https://…" }]
-// Most specific match wins: city > region > country > continent > default.
-function resolveGeoDestination(defaultUrl, rules, geo) {
-  const eq = (a, b) => a && b && String(a).toLowerCase() === String(b).toLowerCase();
-  let best = null;
-  for (const rule of rules || []) {
-    if (rule.country && !eq(rule.country, geo.country)) continue;
-    if (rule.continent && !eq(rule.continent, geo.continent)) continue;
-    if (rule.region && !eq(rule.region, geo.region)) continue;
-    if (rule.city && !eq(rule.city, geo.city)) continue;
-    const score = (rule.city ? 8 : 0) + (rule.region ? 4 : 0)
-      + (rule.country ? 2 : 0) + (rule.continent ? 1 : 0);
-    if (!best || score > best.score) best = { rule, score };
+const app = document.getElementById("app");
+let me = null;
+let plans = null;
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    credentials: "same-origin",
+    ...options,
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
   }
-  return best ? best.rule.url : defaultUrl;
+  return data;
+}
+const isPremium = () => me && me.plan === "premium";
+
+async function loadMe() {
+  try { me = (await api("/api/me")).user; } catch { me = null; }
+  renderNav();
+}
+function renderNav() {
+  const el = document.getElementById("nav-auth");
+  if (me) {
+    el.innerHTML = `
+      <a href="#/dashboard">My links</a>
+      ${me.role === "admin" ? '<a href="#/admin">Admin</a>' : ""}
+      <span class="badge ${isPremium() ? "premium" : "free"}">${isPremium() ? "⭐ Premium" : "Free"}</span>
+      <a href="#" id="nav-logout">Log out (${esc(me.name.split(" ")[0])})</a>`;
+    document.getElementById("nav-logout").addEventListener("click", async (e) => {
+      e.preventDefault();
+      await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+      me = null; renderNav(); location.hash = "#/";
+    });
+  } else {
+    el.innerHTML = `<a href="#/login">Log in</a>
+      <a class="button-like primary" href="#/signup">Sign up free</a>`;
+  }
 }
 
-async function fetchVisitorGeo() {
-  try {
-    const res = await fetch("https://ipwho.is/", { signal: AbortSignal.timeout(1800) });
-    const data = await res.json();
-    if (data && data.success) {
-      return { country: data.country_code, region: data.region,
-        city: data.city, continent: data.continent_code };
+function errorBox(msg) { return msg ? `<p class="error" role="alert">${esc(msg)}</p>` : ""; }
+
+// ---------- home ----------
+function viewHome() {
+  app.innerHTML = `
+  <section class="hero">
+    <h1>Short links. Smart redirects.<br>Real analytics.</h1>
+    <p>Paste a long URL and get a short link in seconds. Send each country to a
+       different page, protect links with passwords, and see exactly who clicked —
+       where, when and from what.</p>
+  </section>
+  <section class="card">
+    <form id="guest-form">
+      <div class="shorten-row">
+        <input id="guest-url" type="url" inputmode="url" required
+          placeholder="Paste your long URL here…">
+        <button class="primary big" type="submit">Shorten</button>
+      </div>
+      <p class="hint">${me
+        ? "This link will be saved to your account."
+        : 'Free forever, no account needed. <a href="#/signup">Create a free account</a> to keep your links and see click counts.'}</p>
+      <div id="guest-result"></div>
+    </form>
+  </section>
+  <section id="features" class="grid">
+    ${[
+      ["🌍", "Geo redirects", "One link, different destination per country, region or city. Nigeria sees the Naira page, Ghana sees the Cedi page."],
+      ["📊", "Click analytics", "Country, city, referrer, UTM campaign, device and browser for every click — know which ad actually worked."],
+      ["✏️", "Custom aliases", "yourbrand.link/promo instead of random characters. Memorable, trustworthy, clickable."],
+      ["🔒", "Password & expiry", "Lock sensitive links behind a password, set expiry dates and click limits for campaigns."],
+      ["📱", "QR codes", "Turn any short link into a printable QR code for flyers, packaging and events."],
+      ["⚡", "Bulk & API", "Shorten 100 links at once, or automate everything with API keys from your own tools."],
+    ].map(([icon, title, text]) => `
+      <div class="feature"><div class="icon">${icon}</div><h3>${title}</h3><p>${text}</p></div>`).join("")}
+  </section>
+  <section class="card" style="text-align:center">
+    <h2>Start free. Upgrade when you grow.</h2>
+    <p class="hint">Free plan shortens links with click counts. Premium unlocks geo redirects,
+       full analytics, QR codes, passwords, bulk shortening and API access.</p>
+    <p><a class="button-like gold" href="#/pricing">See plans & pricing</a></p>
+  </section>`;
+
+  document.getElementById("guest-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const out = document.getElementById("guest-result");
+    const url = document.getElementById("guest-url").value.trim();
+    out.innerHTML = "<p class='hint'>Shortening…</p>";
+    try {
+      const data = me
+        ? await api("/api/links", { method: "POST", body: { url } })
+        : await api("/api/guest/shorten", { method: "POST", body: { url } });
+      const link = data.link;
+      out.innerHTML = `<div class="result">
+        <div>Your short link:</div>
+        <a href="${esc(link.shortUrl)}" target="_blank" rel="noopener">${esc(link.shortUrl)}</a>
+        <div class="actions" style="margin-top:10px">
+          <button type="button" id="copy-btn">Copy</button>
+          ${me ? '<a class="button-like" href="#/dashboard">Manage in dashboard</a>'
+               : '<a class="button-like" href="#/signup">Save links with a free account</a>'}
+        </div></div>`;
+      document.getElementById("copy-btn").addEventListener("click", (ev) => {
+        navigator.clipboard.writeText(link.shortUrl).catch(() => {});
+        ev.target.textContent = "Copied ✓";
+      });
+    } catch (err) {
+      // Static hosting (GitHub Pages): fall back to an instant encoded link.
+      if (err.status === 404 || err instanceof TypeError) {
+        const payload = btoa(unescape(encodeURIComponent(
+          JSON.stringify({ u: url.startsWith("http") ? url : "https://" + url }))))
+          .replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+        const instant = `${location.origin}${location.pathname}?r=${payload}`;
+        out.innerHTML = `<div class="result"><div>Your short link:</div>
+          <a href="${esc(instant)}" target="_blank" rel="noopener">${esc(instant)}</a>
+          <p class="hint">Accounts, analytics and premium features need the backend deployed — see the README.</p></div>`;
+      } else out.innerHTML = errorBox(err.message);
     }
-  } catch { /* fall back to default destination */ }
-  return {};
+  });
 }
 
-// Instant-link redirect: /?r=<encoded destination + optional geo rules>
-(async function redirectInstant() {
-  const encoded = new URLSearchParams(location.search).get("r");
-  if (!encoded) return;
+// ---------- pricing ----------
+async function viewPricing() {
+  if (!plans) {
+    try { plans = await api("/api/plans"); }
+    catch {
+      plans = { free: { linkLimitPerMonth: 25 }, providers: {},
+        premium: { prices: { monthly: { usd: 9, ngn: 5000 },
+                             yearly: { usd: 79, ngn: 45000 } } } };
+    }
+  }
+  const p = plans.premium.prices;
+  app.innerHTML = `
+  <h1 class="page" style="text-align:center">Simple pricing</h1>
+  <p class="hint" style="text-align:center">Start free. Upgrade for the full toolkit.
+     Pay by card worldwide (Stripe, USD) or in Naira (Paystack).</p>
+  <section class="pricing">
+    <div class="plan">
+      <h2>Free</h2>
+      <div class="price">$0</div>
+      <p class="hint">Forever free</p>
+      <ul>
+        <li>Shorten links</li>
+        <li>${plans.free.linkLimitPerMonth} links / month</li>
+        <li>Basic click count</li>
+        <li>Links never expire</li>
+        <li class="no">Custom aliases</li>
+        <li class="no">Geo redirects</li>
+        <li class="no">Full analytics</li>
+        <li class="no">QR codes, passwords, API</li>
+      </ul>
+      ${me && !isPremium()
+        ? '<button disabled>Your current plan</button>'
+        : '<a class="button-like" href="#/signup">Create free account</a>'}
+    </div>
+    <div class="plan featured">
+      <h2>⭐ Premium</h2>
+      <div class="price">$${p.monthly.usd}<span class="hint">/month</span></div>
+      <p class="hint">or $${p.yearly.usd}/year · ₦${p.monthly.ngn.toLocaleString()}/month · ₦${p.yearly.ngn.toLocaleString()}/year</p>
+      <ul>
+        <li>Unlimited links</li>
+        <li>Custom aliases</li>
+        <li>Geo redirects (country / region / city)</li>
+        <li>Full analytics: geo, referrer, UTM, device</li>
+        <li>QR codes</li>
+        <li>Password-protected links</li>
+        <li>Link expiry & click limits</li>
+        <li>Bulk shortening (100 at once)</li>
+        <li>API access</li>
+        <li>Titles, tags & link editing</li>
+      </ul>
+      <div id="checkout-area">
+        ${isPremium()
+          ? `<p class="success">You're Premium${me.planExpiresAt
+              ? ` until ${new Date(me.planExpiresAt).toLocaleDateString()}` : ""} 🎉</p>`
+          : me ? `
+            <label for="plan-select">Billing period</label>
+            <select id="plan-select">
+              <option value="monthly">Monthly — $${p.monthly.usd} / ₦${p.monthly.ngn.toLocaleString()}</option>
+              <option value="yearly">Yearly — $${p.yearly.usd} / ₦${p.yearly.ngn.toLocaleString()} (best value)</option>
+            </select>
+            <div class="actions" style="margin-top:14px">
+              <button class="gold" id="pay-stripe">Pay with card (USD)</button>
+              <button class="gold" id="pay-paystack">Pay in Naira</button>
+            </div>
+            <div id="pay-error"></div>`
+          : '<a class="button-like gold" href="#/signup">Sign up & upgrade</a>'}
+      </div>
+    </div>
+  </section>`;
+  for (const provider of ["stripe", "paystack"]) {
+    const btn = document.getElementById(`pay-${provider}`);
+    if (!btn) continue;
+    btn.addEventListener("click", async () => {
+      btn.disabled = true; btn.textContent = "Redirecting to checkout…";
+      try {
+        const { checkoutUrl } = await api("/api/checkout", { method: "POST",
+          body: { provider, plan: document.getElementById("plan-select").value } });
+        location.href = checkoutUrl;
+      } catch (err) {
+        document.getElementById("pay-error").innerHTML = errorBox(err.message);
+        btn.disabled = false; btn.textContent = provider === "stripe" ? "Pay with card (USD)" : "Pay in Naira";
+      }
+    });
+  }
+}
+
+// ---------- auth views ----------
+function viewSignup() {
+  app.innerHTML = `<section class="card narrow">
+    <h1 class="page">Create your free account</h1>
+    <p class="hint">Keep all your links in one place and track their clicks.</p>
+    <form id="signup-form">
+      <label for="name">Your name</label>
+      <input id="name" required autocomplete="name" placeholder="Ada Lovelace">
+      <label for="email">Email</label>
+      <input id="email" type="email" required autocomplete="email" placeholder="you@example.com">
+      <label for="password">Password</label>
+      <input id="password" type="password" required minlength="8"
+        autocomplete="new-password" placeholder="At least 8 characters">
+      <div id="form-error"></div>
+      <button class="primary" style="width:100%;margin-top:20px;padding:14px">Sign up free</button>
+    </form>
+    <p class="hint" style="text-align:center;margin-top:16px">
+      Already have an account? <a href="#/login">Log in</a></p>
+  </section>`;
+  document.getElementById("signup-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const { user } = await api("/api/auth/register", { method: "POST", body: {
+        name: document.getElementById("name").value,
+        email: document.getElementById("email").value,
+        password: document.getElementById("password").value } });
+      me = user; renderNav(); location.hash = "#/dashboard";
+    } catch (err) {
+      document.getElementById("form-error").innerHTML = errorBox(err.message);
+    }
+  });
+}
+function viewLogin() {
+  app.innerHTML = `<section class="card narrow">
+    <h1 class="page">Welcome back</h1>
+    <form id="login-form">
+      <label for="email">Email</label>
+      <input id="email" type="email" required autocomplete="email">
+      <label for="password">Password</label>
+      <input id="password" type="password" required autocomplete="current-password">
+      <div id="form-error"></div>
+      <button class="primary" style="width:100%;margin-top:20px;padding:14px">Log in</button>
+    </form>
+    <p class="hint" style="text-align:center;margin-top:16px">
+      <a href="#/forgot">Forgot your password?</a> ·
+      New here? <a href="#/signup">Sign up free</a></p>
+  </section>`;
+  document.getElementById("login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const { user } = await api("/api/auth/login", { method: "POST", body: {
+        email: document.getElementById("email").value,
+        password: document.getElementById("password").value } });
+      me = user; renderNav();
+      location.hash = user.role === "admin" ? "#/admin" : "#/dashboard";
+    } catch (err) {
+      document.getElementById("form-error").innerHTML = errorBox(err.message);
+    }
+  });
+}
+function viewForgot() {
+  app.innerHTML = `<section class="card narrow">
+    <h1 class="page">Forgot your password?</h1>
+    <p class="hint">Enter your account email and we'll send you a reset link.</p>
+    <form id="forgot-form">
+      <label for="email">Email</label>
+      <input id="email" type="email" required autocomplete="email">
+      <div id="form-msg"></div>
+      <button class="primary" style="width:100%;margin-top:20px;padding:14px">Send reset link</button>
+    </form>
+    <p class="hint" style="text-align:center;margin-top:16px">
+      Remembered it? <a href="#/login">Log in</a></p>
+  </section>`;
+  document.getElementById("forgot-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("form-msg");
+    try {
+      const data = await api("/api/auth/forgot", { method: "POST",
+        body: { email: document.getElementById("email").value } });
+      msg.innerHTML = `<p class="success">${esc(data.message)}</p>` +
+        (data.devResetUrl
+          ? `<p class="hint">Dev mode reset link: <a href="${esc(data.devResetUrl)}">${esc(data.devResetUrl)}</a></p>` : "");
+    } catch (err) { msg.innerHTML = errorBox(err.message); }
+  });
+}
+function viewReset(params) {
+  const token = params.get("token") || "";
+  app.innerHTML = `<section class="card narrow">
+    <h1 class="page">Set a new password</h1>
+    <form id="reset-form">
+      <label for="password">New password</label>
+      <input id="password" type="password" required minlength="8" autocomplete="new-password">
+      <div id="form-msg"></div>
+      <button class="primary" style="width:100%;margin-top:20px;padding:14px">Reset password</button>
+    </form>
+  </section>`;
+  document.getElementById("reset-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("form-msg");
+    try {
+      await api("/api/auth/reset", { method: "POST", body: { token,
+        password: document.getElementById("password").value } });
+      msg.innerHTML = `<p class="success">Password reset. <a href="#/login">Log in</a></p>`;
+    } catch (err) { msg.innerHTML = errorBox(err.message); }
+  });
+}
+async function viewCheckoutSuccess(params) {
+  app.innerHTML = `<section class="card narrow" style="text-align:center">
+    <h1 class="page">Confirming your payment…</h1><p class="hint">One moment.</p></section>`;
   try {
-    const b64 = encoded.replaceAll("-", "+").replaceAll("_", "/");
-    const data = JSON.parse(decodeURIComponent(escape(atob(b64))));
-    if (!/^https?:\/\//i.test(data.u)) return;
-    if (Array.isArray(data.g) && data.g.length) {
-      const geo = await fetchVisitorGeo();
-      location.replace(resolveGeoDestination(data.u, data.g, geo));
-    } else location.replace(data.u);
-  } catch { /* show the app instead */ }
-})();
-
-const STORAGE_KEY = "sniplink.links.v1";
-const RESERVED = new Set(["index", "404", "links", "app", "styles", "api", "admin"]);
-
-const $ = (id) => document.getElementById(id);
-const form = $("shorten-form");
-const errorBox = $("error");
-
-function basePath() {
-  // Works on user sites (you.github.io/) and project sites (you.github.io/repo/).
-  let path = location.pathname;
-  if (!path.endsWith("/")) path = path.slice(0, path.lastIndexOf("/") + 1);
-  return location.origin + path;
-}
-
-function loadLinks() {
-  try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || []; }
-  catch { return []; }
-}
-function saveLinks(links) { localStorage.setItem(STORAGE_KEY, JSON.stringify(links)); }
-
-function normaliseUrl(raw) {
-  let value = raw.trim();
-  if (!/^[a-z][a-z0-9+.-]*:/i.test(value)) value = "https://" + value;
-  const url = new URL(value);
-  if (!["http:", "https:"].includes(url.protocol)) {
-    throw new Error("Only http and https links can be shortened.");
-  }
-  if (!url.hostname.includes(".")) throw new Error("That doesn't look like a complete web address.");
-  return url.href;
-}
-
-function randomAlias(links) {
-  const chars = "abcdefghjkmnpqrstuvwxyz23456789";
-  const taken = new Set(links.map((l) => l.alias));
-  for (;;) {
-    let alias = "";
-    const bytes = crypto.getRandomValues(new Uint8Array(6));
-    for (const b of bytes) alias += chars[b % chars.length];
-    if (!taken.has(alias)) return alias;
+    const qs = new URLSearchParams({ provider: params.get("provider") || "stripe",
+      session_id: params.get("session_id") || "",
+      reference: params.get("reference") || "" });
+    const data = await api(`/api/checkout/verify?${qs}`);
+    me = data.user; renderNav();
+    app.innerHTML = `<section class="card narrow" style="text-align:center">
+      <h1 class="page">${data.paid ? "⭐ You're Premium!" : "Payment not confirmed yet"}</h1>
+      <p class="hint">${data.paid
+        ? "All premium features are unlocked: geo redirects, full analytics, QR codes, passwords, bulk shortening and API access."
+        : "If you just paid, give it a few seconds and refresh — or check your dashboard."}</p>
+      <p><a class="button-like primary" href="#/dashboard">Go to my dashboard</a></p>
+    </section>`;
+  } catch (err) {
+    app.innerHTML = `<section class="card narrow">${errorBox(err.message)}
+      <p><a href="#/dashboard">Go to dashboard</a></p></section>`;
   }
 }
 
-function encodeInstant(url, alias, geoRedirects) {
-  const payload = { u: url, a: alias };
-  if (geoRedirects && geoRedirects.length) payload.g = geoRedirects;
-  const json = JSON.stringify(payload);
-  const b64 = btoa(unescape(encodeURIComponent(json)))
-    .replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-  return `${basePath()}?r=${b64}`;
-}
-
-// links.json entry: plain string, or { url, geo: { "NG": …, "NG/Lagos": … } }
-function publishedEntry(link) {
-  if (!link.geoRedirects || !link.geoRedirects.length) return link.url;
-  const geo = {};
-  for (const rule of link.geoRedirects) {
-    const key = rule.continent && !rule.country
-      ? `continent:${rule.continent}`
-      : [rule.country, rule.region, rule.city].filter(Boolean).join("/");
-    geo[key] = rule.url;
-  }
-  return { url: link.url, geo };
-}
-
-function addGeoRuleRow(rule = {}) {
+// ---------- dashboard ----------
+function geoRuleRow() {
   const row = document.createElement("div");
   row.className = "geo-rule";
-  const fields = [
-    ["geo-country", "NG", rule.country || "", 2],
-    ["geo-region", "Region (optional)", rule.region || "", 80],
-    ["geo-city", "City (optional)", rule.city || "", 80],
-    ["geo-url", "Destination URL for this geo", rule.url || "", 2000],
-  ];
-  for (const [cls, placeholder, value, max] of fields) {
-    const input = document.createElement("input");
-    input.className = cls;
-    input.placeholder = placeholder;
-    input.value = value;
-    input.maxLength = max;
-    input.autocomplete = "off";
-    if (cls === "geo-country") input.style.textTransform = "uppercase";
-    row.appendChild(input);
-  }
-  const remove = document.createElement("button");
-  remove.type = "button";
-  remove.textContent = "Remove";
-  remove.addEventListener("click", () => row.remove());
-  row.appendChild(remove);
-  $("geo-rules").appendChild(row);
+  row.innerHTML = `
+    <input class="geo-country" placeholder="NG" maxlength="2" style="text-transform:uppercase">
+    <input class="geo-region" placeholder="Region (optional)">
+    <input class="geo-city" placeholder="City (optional)">
+    <input class="geo-url" placeholder="Destination URL for this geo">
+    <button type="button" class="small">Remove</button>`;
+  row.querySelector("button").addEventListener("click", () => row.remove());
+  return row;
 }
-
 function collectGeoRules() {
   const rules = [];
   for (const row of document.querySelectorAll(".geo-rule")) {
     const country = row.querySelector(".geo-country").value.trim().toUpperCase();
     const region = row.querySelector(".geo-region").value.trim();
     const city = row.querySelector(".geo-city").value.trim();
-    const rawUrl = row.querySelector(".geo-url").value.trim();
-    if (!country && !region && !city && !rawUrl) continue;
-    if (!/^[A-Z]{2}$/.test(country)) throw new Error("Each geo rule needs a 2-letter country code, e.g. NG, GH, US.");
-    if (!rawUrl) throw new Error(`Geo rule for ${country} needs a destination URL.`);
-    const rule = { country, url: normaliseUrl(rawUrl) };
+    const url = row.querySelector(".geo-url").value.trim();
+    if (!country && !url) continue;
+    const rule = { country, url };
     if (region) rule.region = region;
     if (city) rule.city = city;
     rules.push(rule);
   }
   return rules;
 }
-
-function showError(message) {
-  errorBox.textContent = message;
-  errorBox.hidden = !message;
+function bars(title, rows) {
+  if (!rows || !rows.length) return "";
+  const max = Math.max(...rows.map((r) => r.clicks));
+  return `<h3>${esc(title)}</h3>` + rows.slice(0, 8).map((r) => `
+    <div class="bar-row"><span>${esc(r.value)}</span>
+      <div class="bar-track"><div class="bar-fill" style="width:${Math.round(r.clicks / max * 100)}%"></div></div>
+      <strong>${r.clicks}</strong></div>`).join("");
 }
 
-async function copyText(text, button) {
+async function viewDashboard() {
+  if (!me) { location.hash = "#/login"; return; }
+  const premium = isPremium();
+  const lock = premium ? "" : "disabled";
+  app.innerHTML = `
+  <div class="row-between">
+    <h1 class="page">My links</h1>
+    <span class="badge ${premium ? "premium" : "free"}">${premium ? "⭐ Premium" : "Free plan"}</span>
+  </div>
+  ${premium ? "" : `<div class="upsell"><strong>You're on the Free plan.</strong>
+    Custom aliases, geo redirects, full analytics, QR codes, passwords, bulk shortening
+    and API access are Premium. <a href="#/pricing"><strong>Upgrade →</strong></a></div>`}
+
+  <section class="card">
+    <h2>Create a short link</h2>
+    <form id="create-form">
+      <label for="c-url">Long URL</label>
+      <input id="c-url" type="url" required placeholder="https://example.com/a/very/long/page">
+      <label for="c-alias">Custom alias ${premium ? "" : '<span class="badge premium">Premium</span>'}</label>
+      <input id="c-alias" ${lock} placeholder="my-promo" maxlength="40">
+      <label for="c-title">Title ${premium ? "" : '<span class="badge premium">Premium</span>'}</label>
+      <input id="c-title" ${lock} placeholder="June campaign landing page">
+      <div class="shorten-row" style="margin-top:6px">
+        <div style="flex:1"><label for="c-password">Link password ${premium ? "" : '<span class="badge premium">Premium</span>'}</label>
+          <input id="c-password" ${lock} type="text" placeholder="Optional"></div>
+        <div style="flex:1"><label for="c-expiry">Expires ${premium ? "" : '<span class="badge premium">Premium</span>'}</label>
+          <input id="c-expiry" ${lock} type="date"></div>
+        <div style="flex:1"><label for="c-limit">Click limit ${premium ? "" : '<span class="badge premium">Premium</span>'}</label>
+          <input id="c-limit" ${lock} type="number" min="1" placeholder="Optional"></div>
+      </div>
+      <fieldset class="geo-box ${premium ? "" : "locked"}">
+        <legend>🌍 Geo redirects ${premium ? "" : '<span class="badge premium">Premium</span>'}</legend>
+        <p class="hint">Send visitors from a country, region or city to a different link.
+           Most specific match wins: city → region → country.</p>
+        <div id="geo-rules"></div>
+        <button type="button" id="add-geo" ${lock}>+ Add geo rule</button>
+      </fieldset>
+      <div id="create-msg"></div>
+      <button class="primary" style="margin-top:18px;padding:13px 26px">Shorten link</button>
+    </form>
+    ${premium ? `<hr style="border:0;border-top:1px solid var(--line);margin:24px 0">
+    <h3>⚡ Bulk shorten</h3>
+    <textarea id="bulk-urls" rows="4" placeholder="One URL per line (up to 100)"></textarea>
+    <div id="bulk-msg"></div>
+    <button id="bulk-btn" style="margin-top:10px">Shorten all</button>` : ""}
+  </section>
+
+  <section class="card">
+    <div class="row-between"><h2>Your links</h2>
+      <input id="link-search" type="search" placeholder="Search links…" style="max-width:260px"></div>
+    <div id="links-area"><p class="hint">Loading…</p></div>
+  </section>
+
+  ${premium ? `<section class="card">
+    <h2>🔑 API access</h2>
+    <p class="hint">Create links from your own tools:
+      <code>POST /api/links</code> with header <code>x-api-key: YOUR_KEY</code></p>
+    <div id="api-keys"></div>
+    <div class="actions" style="margin-top:12px">
+      <button id="new-key">Generate API key</button>
+    </div>
+    <div id="key-msg"></div>
+  </section>` : ""}`;
+
+  document.getElementById("add-geo")?.addEventListener("click", () =>
+    document.getElementById("geo-rules").appendChild(geoRuleRow()));
+
+  document.getElementById("create-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("create-msg");
+    const body = { url: document.getElementById("c-url").value };
+    if (premium) {
+      const alias = document.getElementById("c-alias").value.trim();
+      const title = document.getElementById("c-title").value.trim();
+      const password = document.getElementById("c-password").value;
+      const expiry = document.getElementById("c-expiry").value;
+      const limit = document.getElementById("c-limit").value;
+      if (alias) body.alias = alias;
+      if (title) body.title = title;
+      if (password) body.password = password;
+      if (expiry) body.expiresAt = expiry;
+      if (limit) body.clickLimit = Number(limit);
+      const geo = collectGeoRules();
+      if (geo.length) body.geoRedirects = geo;
+    }
+    try {
+      const { link } = await api("/api/links", { method: "POST", body });
+      msg.innerHTML = `<div class="result">Created:
+        <a href="${esc(link.shortUrl)}" target="_blank" rel="noopener">${esc(link.shortUrl)}</a></div>`;
+      e.target.reset();
+      document.getElementById("geo-rules").innerHTML = "";
+      loadMyLinks();
+    } catch (err) { msg.innerHTML = errorBox(err.message); }
+  });
+
+  document.getElementById("bulk-btn")?.addEventListener("click", async () => {
+    const msg = document.getElementById("bulk-msg");
+    const urls = document.getElementById("bulk-urls").value
+      .split("\n").map((s) => s.trim()).filter(Boolean);
+    try {
+      const data = await api("/api/bulk", { method: "POST", body: { urls } });
+      msg.innerHTML = `<div class="result">${data.links.map((l) =>
+        `<div><a href="${esc(l.shortUrl)}" target="_blank" rel="noopener">${esc(l.shortUrl)}</a>
+         <span class="hint">→ ${esc(l.url)}</span></div>`).join("")}
+        ${data.errors.map((e) => `<div class="error">${esc(e.url)}: ${esc(e.error)}</div>`).join("")}</div>`;
+      loadMyLinks();
+    } catch (err) { msg.innerHTML = errorBox(err.message); }
+  });
+
+  document.getElementById("link-search").addEventListener("input", loadMyLinks);
+  loadMyLinks();
+  if (premium) loadApiKeys();
+}
+
+async function loadMyLinks() {
+  const area = document.getElementById("links-area");
+  if (!area) return;
+  const q = (document.getElementById("link-search")?.value || "").toLowerCase();
   try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    const ta = document.createElement("textarea");
-    ta.value = text; document.body.appendChild(ta);
-    ta.select(); document.execCommand("copy"); ta.remove();
-  }
-  if (button) {
-    const original = button.textContent;
-    button.textContent = "Copied ✓";
-    setTimeout(() => { button.textContent = original; }, 1600);
-  }
-}
-
-function renderHistory() {
-  const query = $("search").value.trim().toLowerCase();
-  const links = loadLinks().filter((l) =>
-    !query || l.alias.toLowerCase().includes(query) || l.url.toLowerCase().includes(query));
-  const list = $("history");
-  list.innerHTML = "";
-  $("empty").hidden = links.length > 0;
-
-  for (const link of links) {
-    const li = document.createElement("li");
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    const alias = document.createElement("div");
-    alias.className = "alias";
-    alias.textContent = "/" + link.alias;
-    const dest = document.createElement("div");
-    dest.className = "dest";
-    dest.textContent = link.url;
-    const when = document.createElement("div");
-    when.className = "hint";
-    when.textContent = new Date(link.createdAt).toLocaleString()
-      + (link.geoRedirects && link.geoRedirects.length
-        ? ` · 🌍 ${link.geoRedirects.length} geo rule${link.geoRedirects.length > 1 ? "s" : ""}: `
-          + link.geoRedirects.map((r) => [r.country, r.region, r.city].filter(Boolean).join("/")).join(", ")
-        : "");
-    meta.append(alias, dest, when);
-
-    const actions = document.createElement("div");
-    actions.className = "item-actions";
-    const copy = document.createElement("button");
-    copy.type = "button"; copy.textContent = "Copy instant link";
-    copy.addEventListener("click", () => copyText(encodeInstant(link.url, link.alias, link.geoRedirects), copy));
-    const open = document.createElement("button");
-    open.type = "button"; open.textContent = "Open";
-    open.addEventListener("click", () => window.open(link.url, "_blank", "noopener"));
-    const del = document.createElement("button");
-    del.type = "button"; del.textContent = "Delete";
-    del.addEventListener("click", () => {
-      saveLinks(loadLinks().filter((l) => l.alias !== link.alias));
-      renderHistory();
-    });
-    actions.append(copy, open, del);
-    li.append(meta, actions);
-    list.appendChild(li);
-  }
-}
-
-form.addEventListener("submit", (event) => {
-  event.preventDefault();
-  showError("");
-  let url, geoRedirects;
-  try {
-    url = normaliseUrl($("url").value);
-    geoRedirects = collectGeoRules();
-  } catch (e) { showError(e.message || "Please enter a valid URL."); return; }
-
-  const links = loadLinks();
-  let alias = $("alias").value.trim().toLowerCase();
-  if (alias) {
-    if (!/^[a-z0-9][a-z0-9_-]*$/.test(alias)) {
-      showError("Alias can only use letters, numbers, hyphens and underscores.");
+    const { links } = await api("/api/my/links");
+    const shown = links.filter((l) => !q ||
+      l.alias.includes(q) || l.url.toLowerCase().includes(q) ||
+      (l.title || "").toLowerCase().includes(q));
+    if (!shown.length) {
+      area.innerHTML = `<p class="hint">${links.length
+        ? "No links match your search." : "No links yet — create your first one above."}</p>`;
       return;
     }
-    if (RESERVED.has(alias)) { showError("That alias is reserved. Pick another."); return; }
-    const existing = links.find((l) => l.alias === alias);
-    if (existing && existing.url !== url) {
-      showError(`Alias “${alias}” is already used on this device for another link.`);
+    area.innerHTML = `<div style="overflow-x:auto"><table>
+      <thead><tr><th>Short link</th><th>Destination</th><th>Clicks</th>
+      <th>Created</th><th>Actions</th></tr></thead><tbody>
+      ${shown.map((l) => `<tr>
+        <td><a href="${esc(l.shortUrl)}" target="_blank" rel="noopener">/${esc(l.alias)}</a>
+          ${l.banned ? '<span class="badge banned">Banned</span>' : ""}
+          ${l.hasPassword ? "🔒" : ""}${l.geoRedirects.length ? " 🌍" : ""}
+          ${l.title ? `<div class="dest">${esc(l.title)}</div>` : ""}</td>
+        <td><div class="dest">${esc(l.url)}</div></td>
+        <td><strong>${l.clicks}</strong></td>
+        <td>${new Date(l.createdAt).toLocaleDateString()}</td>
+        <td><div class="actions">
+          <button class="small" data-copy="${esc(l.shortUrl)}">Copy</button>
+          <button class="small" data-stats="${esc(l.alias)}">📊 Stats</button>
+          ${isPremium() ? `<button class="small" data-qr="${esc(l.alias)}">QR</button>
+          <button class="small" data-edit="${esc(l.alias)}">Edit</button>` : ""}
+          <button class="small danger" data-delete="${esc(l.alias)}">Delete</button>
+        </div></td></tr>
+        <tr id="detail-${esc(l.alias)}" hidden><td colspan="5"></td></tr>`).join("")}
+      </tbody></table></div>`;
+
+    area.querySelectorAll("[data-copy]").forEach((b) =>
+      b.addEventListener("click", () => {
+        navigator.clipboard.writeText(b.dataset.copy).catch(() => {});
+        b.textContent = "Copied ✓";
+      }));
+    area.querySelectorAll("[data-delete]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        if (!confirm(`Delete /${b.dataset.delete}? This can't be undone.`)) return;
+        await api(`/api/my/links/${b.dataset.delete}`, { method: "DELETE" });
+        loadMyLinks();
+      }));
+    area.querySelectorAll("[data-stats]").forEach((b) =>
+      b.addEventListener("click", () => toggleStats(b.dataset.stats)));
+    area.querySelectorAll("[data-qr]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const row = document.getElementById(`detail-${b.dataset.qr}`);
+        row.hidden = !row.hidden;
+        row.firstElementChild.innerHTML =
+          `<img class="qr" alt="QR code" src="/api/qr/${encodeURIComponent(b.dataset.qr)}">
+           <p class="hint">Right-click / long-press to save the QR code.</p>`;
+      }));
+    area.querySelectorAll("[data-edit]").forEach((b) =>
+      b.addEventListener("click", () => toggleEdit(b.dataset.edit, links)));
+  } catch (err) { area.innerHTML = errorBox(err.message); }
+}
+
+async function toggleStats(alias) {
+  const row = document.getElementById(`detail-${alias}`);
+  if (!row.hidden) { row.hidden = true; return; }
+  row.hidden = false;
+  row.firstElementChild.innerHTML = "<p class='hint'>Loading stats…</p>";
+  try {
+    const s = await api(`/api/my/links/${alias}/stats`);
+    if (!isPremium()) {
+      row.firstElementChild.innerHTML = `
+        <div class="stats-grid">
+          <div class="stat"><div class="num">${s.clicks}</div><div class="lbl">Total clicks</div></div>
+          <div class="stat"><div class="num">${s.lastClickAt
+            ? new Date(s.lastClickAt).toLocaleDateString() : "—"}</div>
+            <div class="lbl">Last click</div></div>
+        </div>
+        <div class="upsell">⭐ <strong>Premium analytics</strong> shows country, city,
+          referrer, UTM campaign, device and daily trends.
+          <a href="#/pricing"><strong>Upgrade →</strong></a></div>`;
       return;
     }
-    if (existing) existing.geoRedirects = geoRedirects;
-    else links.unshift({ alias, url, geoRedirects, createdAt: Date.now() });
-  } else {
-    alias = randomAlias(links);
-    links.unshift({ alias, url, geoRedirects, createdAt: Date.now() });
-  }
-  saveLinks(links);
-  renderHistory();
+    row.firstElementChild.innerHTML = `
+      <div class="stats-grid">
+        <div class="stat"><div class="num">${s.clicks}</div><div class="lbl">Total clicks</div></div>
+        <div class="stat"><div class="num">${s.uniqueVisitors}</div><div class="lbl">Unique visitors</div></div>
+        <div class="stat"><div class="num">${s.byCountry.length}</div><div class="lbl">Countries</div></div>
+        <div class="stat"><div class="num">${s.byReferrer.length}</div><div class="lbl">Referrers</div></div>
+      </div>
+      ${bars("🌍 Countries", s.byCountry)}
+      ${bars("🏙️ Cities", s.byCity)}
+      ${bars("↩️ Referrers", s.byReferrer)}
+      ${bars("🎯 UTM campaigns", s.byUtmCampaign)}
+      ${bars("📱 Devices", s.byDevice)}
+      ${bars("🧭 Browsers", s.byBrowser)}
+      ${s.clicksByDay.length ? `<h3>📅 Clicks by day</h3>
+        <p class="hint">${s.clicksByDay.map((d) => `${d.day}: ${d.clicks}`).join(" · ")}</p>` : ""}
+      ${s.recentClicks.length ? `<h3>Recent clicks</h3>
+        <div style="overflow-x:auto"><table><thead><tr><th>When</th><th>Where</th>
+        <th>Referrer</th><th>Device</th></tr></thead><tbody>
+        ${s.recentClicks.slice(0, 10).map((c) => `<tr>
+          <td>${new Date(c.at).toLocaleString()}</td>
+          <td>${esc([c.city, c.region, c.country].filter(Boolean).join(", "))}</td>
+          <td>${esc(c.referrerHost)}</td><td>${esc(c.device)} · ${esc(c.browser)}</td>
+        </tr>`).join("")}</tbody></table></div>` : "<p class='hint'>No clicks yet.</p>"}`;
+  } catch (err) { row.firstElementChild.innerHTML = errorBox(err.message); }
+}
 
-  const instant = encodeInstant(url, alias, geoRedirects);
-  const clean = basePath() + alias;
-  for (const [id, href] of [["instant-link", instant], ["clean-link", clean]]) {
-    const a = $(id); a.href = href; a.textContent = href;
-  }
-  $("snippet").value = JSON.stringify({ [alias]: publishedEntry({ url, geoRedirects }) }, null, 2)
-    .slice(2, -2).trim();
-  $("result").hidden = false;
-  $("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
-});
-
-document.querySelectorAll("[data-copy]").forEach((button) => {
-  button.addEventListener("click", () => copyText($(button.dataset.copy).href, button));
-});
-$("copy-snippet").addEventListener("click", (e) => copyText($("snippet").value, e.currentTarget));
-
-$("download-links").addEventListener("click", async () => {
-  let published = {};
-  try {
-    const res = await fetch("links.json", { cache: "no-store" });
-    if (res.ok) published = (await res.json()).links || {};
-  } catch { /* first deploy: no links.json yet */ }
-  for (const link of loadLinks()) published[link.alias] = publishedEntry(link);
-  const blob = new Blob([JSON.stringify({ links: published }, null, 2) + "\n"],
-    { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "links.json";
-  a.click();
-  URL.revokeObjectURL(a.href);
-});
-
-$("export").addEventListener("click", () => {
-  const blob = new Blob([JSON.stringify(loadLinks(), null, 2)],
-    { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "sniplink-backup.json";
-  a.click();
-  URL.revokeObjectURL(a.href);
-});
-
-$("import-file").addEventListener("change", async (event) => {
-  const file = event.target.files[0];
-  if (!file) return;
-  try {
-    const imported = JSON.parse(await file.text());
-    if (!Array.isArray(imported)) throw new Error("bad file");
-    const merged = new Map(loadLinks().map((l) => [l.alias, l]));
-    for (const item of imported) {
-      if (item && typeof item.alias === "string" && typeof item.url === "string") {
-        merged.set(item.alias, { alias: item.alias, url: normaliseUrl(item.url),
-          geoRedirects: Array.isArray(item.geoRedirects) ? item.geoRedirects : [],
-          createdAt: item.createdAt || Date.now() });
-      }
+function toggleEdit(alias, links) {
+  const link = links.find((l) => l.alias === alias);
+  const row = document.getElementById(`detail-${alias}`);
+  if (!row.hidden && row.dataset.mode === "edit") { row.hidden = true; return; }
+  row.hidden = false; row.dataset.mode = "edit";
+  row.firstElementChild.innerHTML = `
+    <form id="edit-${alias}">
+      <label>Destination URL</label>
+      <input name="url" value="${esc(link.url)}" required>
+      <label>Title</label>
+      <input name="title" value="${esc(link.title || "")}">
+      <div id="edit-msg-${alias}"></div>
+      <button class="primary" style="margin-top:14px">Save changes</button>
+    </form>`;
+  document.getElementById(`edit-${alias}`).addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api(`/api/my/links/${alias}`, { method: "PATCH",
+        body: { url: fd.get("url"), title: fd.get("title") } });
+      loadMyLinks();
+    } catch (err) {
+      document.getElementById(`edit-msg-${alias}`).innerHTML = errorBox(err.message);
     }
-    saveLinks([...merged.values()].sort((a, b) => b.createdAt - a.createdAt));
-    renderHistory();
-  } catch { showError("That import file could not be read."); }
-  event.target.value = "";
-});
+  });
+}
 
-$("add-geo-rule").addEventListener("click", () => addGeoRuleRow());
-$("search").addEventListener("input", renderHistory);
-$("alias-prefix").textContent = basePath().replace(/^https?:\/\//, "");
-renderHistory();
+async function loadApiKeys() {
+  const area = document.getElementById("api-keys");
+  if (!area) return;
+  try {
+    const { keys } = await api("/api/api-keys");
+    area.innerHTML = keys.length
+      ? `<table><thead><tr><th>Label</th><th>Created</th><th></th></tr></thead><tbody>
+         ${keys.map((k) => `<tr><td>${esc(k.label)}</td>
+           <td>${new Date(k.createdAt).toLocaleDateString()}</td>
+           <td><button class="small danger" data-revoke="${esc(k.id)}">Revoke</button></td></tr>`).join("")}
+         </tbody></table>`
+      : "<p class='hint'>No API keys yet.</p>";
+    area.querySelectorAll("[data-revoke]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        await api(`/api/api-keys/${b.dataset.revoke}`, { method: "DELETE" });
+        loadApiKeys();
+      }));
+  } catch (err) { area.innerHTML = errorBox(err.message); }
+  document.getElementById("new-key")?.addEventListener("click", async () => {
+    const { key } = await api("/api/api-keys", { method: "POST", body: {} });
+    document.getElementById("key-msg").innerHTML =
+      `<div class="result">Your API key (copy it now):<br><code>${esc(key)}</code></div>`;
+    loadApiKeys();
+  });
+}
+
+// ---------- admin ----------
+async function viewAdmin() {
+  if (!me) { location.hash = "#/login"; return; }
+  if (me.role !== "admin") {
+    app.innerHTML = `<section class="card narrow">${errorBox("Admins only.")}</section>`;
+    return;
+  }
+  app.innerHTML = `<h1 class="page">🛡️ Admin panel</h1>
+    <div id="admin-overview"><p class="hint">Loading…</p></div>
+    <div class="tabs">
+      <button id="tab-users" class="active">Users</button>
+      <button id="tab-links">Links</button>
+    </div>
+    <section class="card"><div id="admin-area"></div></section>`;
+
+  try {
+    const o = await api("/api/admin/overview");
+    document.getElementById("admin-overview").innerHTML = `
+      <div class="stats-grid">
+        <div class="stat"><div class="num">${o.users}</div><div class="lbl">Users</div></div>
+        <div class="stat"><div class="num">${o.premiumUsers}</div><div class="lbl">Premium users</div></div>
+        <div class="stat"><div class="num">${o.links}</div><div class="lbl">Links</div></div>
+        <div class="stat"><div class="num">${o.totalClicks}</div><div class="lbl">Total clicks</div></div>
+        <div class="stat"><div class="num">${o.bannedUsers + o.bannedLinks}</div><div class="lbl">Banned (users+links)</div></div>
+      </div>
+      ${o.payments.length ? `<section class="card"><h2>Recent payments</h2>
+        <table><thead><tr><th>When</th><th>User</th><th>Plan</th><th>Amount</th><th>Via</th></tr></thead>
+        <tbody>${o.payments.map((p) => `<tr>
+          <td>${new Date(p.at).toLocaleString()}</td><td>${esc(p.email)}</td>
+          <td>${esc(p.plan)}</td><td>${p.currency === "NGN" ? "₦" : "$"}${Number(p.amount).toLocaleString()}</td>
+          <td>${esc(p.provider)}</td></tr>`).join("")}</tbody></table></section>` : ""}`;
+  } catch (err) {
+    document.getElementById("admin-overview").innerHTML = errorBox(err.message);
+  }
+
+  const showUsers = async () => {
+    document.getElementById("tab-users").classList.add("active");
+    document.getElementById("tab-links").classList.remove("active");
+    const area = document.getElementById("admin-area");
+    area.innerHTML = "<p class='hint'>Loading users…</p>";
+    const { users } = await api("/api/admin/users");
+    area.innerHTML = `<div style="overflow-x:auto"><table>
+      <thead><tr><th>User</th><th>Plan</th><th>Links</th><th>Clicks</th>
+      <th>Joined</th><th>Actions</th></tr></thead><tbody>
+      ${users.map((u) => `<tr>
+        <td><strong>${esc(u.name)}</strong>
+          ${u.role === "admin" ? '<span class="badge admin">Admin</span>' : ""}
+          ${u.banned ? '<span class="badge banned">Banned</span>' : ""}
+          <div class="dest">${esc(u.email)}</div></td>
+        <td><span class="badge ${u.plan === "premium" ? "premium" : "free"}">${u.plan}</span>
+          ${u.planExpiresAt ? `<div class="dest">until ${new Date(u.planExpiresAt).toLocaleDateString()}</div>` : ""}</td>
+        <td>${u.linkCount}</td><td>${u.totalClicks}</td>
+        <td>${new Date(u.createdAt).toLocaleDateString()}</td>
+        <td><div class="actions">
+          ${u.plan === "premium"
+            ? `<button class="small" data-act="revoke-premium" data-id="${u.id}">Revoke premium</button>`
+            : `<button class="small" data-act="grant-premium" data-id="${u.id}">Grant premium</button>`}
+          ${u.role !== "admin" ? (u.banned
+            ? `<button class="small" data-act="unban" data-id="${u.id}">Unban</button>`
+            : `<button class="small danger" data-act="ban" data-id="${u.id}">Ban user</button>`) : ""}
+        </div></td></tr>`).join("")}
+      </tbody></table></div>`;
+    area.querySelectorAll("[data-act]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        if (b.dataset.act === "ban" && !confirm("Ban this user? Their links stop working and they're logged out.")) return;
+        await api(`/api/admin/users/${b.dataset.id}/${b.dataset.act}`, { method: "POST" });
+        viewAdmin();
+      }));
+  };
+
+  const showLinks = async () => {
+    document.getElementById("tab-links").classList.add("active");
+    document.getElementById("tab-users").classList.remove("active");
+    const area = document.getElementById("admin-area");
+    area.innerHTML = "<p class='hint'>Loading links…</p>";
+    const { links } = await api("/api/admin/links");
+    area.innerHTML = `<div style="overflow-x:auto"><table>
+      <thead><tr><th>Short link</th><th>Destination</th><th>Owner</th>
+      <th>Clicks</th><th>Actions</th></tr></thead><tbody>
+      ${links.map((l) => `<tr>
+        <td><a href="${esc(l.shortUrl)}" target="_blank" rel="noopener">/${esc(l.alias)}</a>
+          ${l.banned ? '<span class="badge banned">Banned</span>' : ""}</td>
+        <td><div class="dest">${esc(l.url)}</div></td>
+        <td>${esc(l.ownerEmail)}</td><td>${l.clicks}</td>
+        <td><div class="actions">
+          ${l.banned
+            ? `<button class="small" data-link-act="unban" data-alias="${esc(l.alias)}">Unban</button>`
+            : `<button class="small danger" data-link-act="ban" data-alias="${esc(l.alias)}">Ban link</button>`}
+          <button class="small danger" data-link-delete="${esc(l.alias)}">Delete</button>
+        </div></td></tr>`).join("")}
+      </tbody></table></div>`;
+    area.querySelectorAll("[data-link-act]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        await api(`/api/admin/links/${b.dataset.alias}/${b.dataset.linkAct}`, { method: "POST" });
+        showLinks();
+      }));
+    area.querySelectorAll("[data-link-delete]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        if (!confirm(`Delete /${b.dataset.linkDelete} permanently?`)) return;
+        await api(`/api/admin/links/${b.dataset.linkDelete}`, { method: "DELETE" });
+        showLinks();
+      }));
+  };
+
+  document.getElementById("tab-users").addEventListener("click", showUsers);
+  document.getElementById("tab-links").addEventListener("click", showLinks);
+  showUsers();
+}
+
+// ---------- router ----------
+function route() {
+  const hash = location.hash || "#/";
+  const [path, query] = hash.slice(1).split("?");
+  const params = new URLSearchParams(query || "");
+  window.scrollTo(0, 0);
+  if (path === "/" || path === "") return viewHome();
+  if (path === "/pricing" || path === "/features") return viewPricing();
+  if (path === "/signup") return viewSignup();
+  if (path === "/login") return viewLogin();
+  if (path === "/forgot") return viewForgot();
+  if (path === "/reset") return viewReset(params);
+  if (path === "/dashboard") return viewDashboard();
+  if (path === "/admin") return viewAdmin();
+  if (path === "/checkout-success") return viewCheckoutSuccess(params);
+  return viewHome();
+}
+
+// Instant-link redirect for static hosting (GitHub Pages): /?r=<encoded>
+(function instantRedirect() {
+  const encoded = new URLSearchParams(location.search).get("r");
+  if (!encoded) return;
+  try {
+    const b64 = encoded.replaceAll("-", "+").replaceAll("_", "/");
+    const data = JSON.parse(decodeURIComponent(escape(atob(b64))));
+    if (/^https?:\/\//i.test(data.u)) location.replace(data.u);
+  } catch { /* show the app */ }
+})();
+
+window.addEventListener("hashchange", route);
+loadMe().then(route);

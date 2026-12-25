@@ -3,87 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A fast, free URL shortener you can deploy on GitHub Pages.">
-  <title>SnipLink — URL Shortener</title>
+  <meta name="description" content="SnipLink — shorten links, redirect by country, and track every click. Free plan and Premium with geo redirects, analytics, QR codes and API access.">
+  <title>SnipLink — URL Shortener with Geo Redirects & Analytics</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔗</text></svg>">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <main class="wrap">
-    <header>
-      <div class="logo">🔗 SnipLink</div>
-      <p class="tag">Shorten links. Share them anywhere.<br>Deploy free on GitHub Pages — no server, no database, no sign-up.</p>
-    </header>
-
-    <section class="card" aria-labelledby="shorten-heading">
-      <h1 id="shorten-heading">Shorten a URL</h1>
-      <form id="shorten-form">
-        <label for="url">Long URL</label>
-        <input id="url" type="url" inputmode="url" placeholder="https://example.com/a/very/long/link?with=parameters" required autocomplete="off">
-
-        <label for="alias">Custom alias <span class="optional">(optional)</span></label>
-        <div class="alias-row">
-          <span id="alias-prefix" class="prefix">your-site/</span>
-          <input id="alias" type="text" placeholder="my-link" maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9_-]*" autocomplete="off">
-        </div>
-        <p class="hint">Letters, numbers, hyphens and underscores. Leave blank and we'll generate one.</p>
-
-        <fieldset class="geo-box">
-          <legend>Geo redirects <span class="optional">(optional)</span></legend>
-          <p class="hint">Send visitors from a country, region or city to a different link. Everyone else goes to the main URL above. Most specific match wins: city → region → country.</p>
-          <div id="geo-rules"></div>
-          <button type="button" id="add-geo-rule">+ Add geo rule</button>
-        </fieldset>
-
-        <button type="submit" class="primary">Shorten link</button>
-        <p id="error" class="error" role="alert" hidden></p>
-      </form>
-
-      <div id="result" hidden>
-        <h2>Your links</h2>
-        <div class="result-row">
-          <div>
-            <strong>Instant link</strong>
-            <p class="hint">Works for anyone, right now. The destination travels inside the link.</p>
-            <a id="instant-link" href="#" target="_blank" rel="noopener"></a>
-          </div>
-          <button type="button" data-copy="instant-link">Copy</button>
-        </div>
-        <div class="result-row">
-          <div>
-            <strong>Clean link</strong>
-            <p class="hint">The pretty one. Add the entry below to <code>links.json</code> in your repo and it goes live for everyone.</p>
-            <a id="clean-link" href="#" target="_blank" rel="noopener"></a>
-          </div>
-          <button type="button" data-copy="clean-link">Copy</button>
-        </div>
-        <label for="snippet">Add this to <code>links.json</code></label>
-        <textarea id="snippet" rows="3" readonly></textarea>
-        <div class="actions">
-          <button type="button" id="copy-snippet">Copy entry</button>
-          <button type="button" id="download-links">Download updated links.json</button>
-        </div>
-      </div>
-    </section>
-
-    <section class="card" aria-labelledby="history-heading">
-      <div class="row-between">
-        <h2 id="history-heading">Your links on this device</h2>
-        <div class="actions">
-          <button type="button" id="export">Export</button>
-          <label class="button-like" for="import-file">Import</label>
-          <input id="import-file" type="file" accept="application/json" hidden>
-        </div>
-      </div>
-      <input id="search" type="search" placeholder="Search your links…" aria-label="Search your links">
-      <ul id="history" class="history"></ul>
-      <p id="empty" class="hint">Nothing here yet. Shorten your first link above.</p>
-    </section>
-
-    <footer>
-      <p>Clean links resolve from <code>links.json</code>. Instant links need no setup. Prefer a real backend with geo, referrer and UTM analytics? Run <code>npm start</code> — see the README.</p>
-    </footer>
-  </main>
+  <header class="nav">
+    <a class="brand" href="#/">🔗 SnipLink</a>
+    <nav id="nav-links">
+      <a href="#/pricing">Pricing</a>
+      <a href="#/features">Features</a>
+      <span id="nav-auth"></span>
+    </nav>
+  </header>
+  <main id="app" class="wrap"></main>
+  <footer class="footer">
+    <p>🔗 <strong>SnipLink</strong> — short links, smart redirects, real analytics.</p>
+    <p><a href="#/pricing">Pricing</a> · <a href="#/signup">Create free account</a> · <a href="#/login">Log in</a></p>
+  </footer>
   <script src="app.js"></script>
 </body>
 </html>
