@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+Sitemap: https://sniplink.xyz/sitemap.xml
+Sitemap: https://blog.sniplink.xyz/sitemap.xml
