@@ -49,7 +49,8 @@ const RESERVED = new Set(["index", "404", "links", "app", "styles", "api",
   "privacy", "terms", "blog"]);
 const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css",
   ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml",
-  ".png": "image/png", ".webmanifest": "application/manifest+json" };
+  ".png": "image/png", ".webmanifest": "application/manifest+json",
+  ".xml": "application/xml", ".txt": "text/plain; charset=utf-8" };
 
 // ---------- store ----------
 let db = { users: {}, links: {}, sessions: {}, resets: {}, payments: [] };
