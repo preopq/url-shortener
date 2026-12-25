@@ -355,6 +355,19 @@ function summarise(link, full) {
     const day = String(e.at).slice(0, 10);
     byDay[day] = (byDay[day] || 0) + 1;
   }
+  const now = Date.now();
+  const hourMs = 3600000;
+  const startHour = Math.floor(now / hourMs) * hourMs - 23 * hourMs;
+  const hourly = Array.from({ length: 24 }, (_, i) => ({ t: startHour + i * hourMs, clicks: 0 }));
+  let clicksLast24h = 0, clicksLast7d = 0;
+  for (const e of events) {
+    const t = new Date(e.at).getTime();
+    if (!Number.isFinite(t)) continue;
+    if (t >= now - 24 * hourMs) clicksLast24h++;
+    if (t >= now - 7 * 24 * hourMs) clicksLast7d++;
+    const idx = Math.floor((t - startHour) / hourMs);
+    if (idx >= 0 && idx < 24) hourly[idx].clicks++;
+  }
   return { ...base,
     uniqueVisitors: new Set(events.map((e) => e.visitor).filter(Boolean)).size,
     geoRedirects: link.geoRedirects || [],
@@ -366,6 +379,8 @@ function summarise(link, full) {
     byOs: countBy("os"),
     clicksByDay: Object.entries(byDay).map(([day, clicks]) => ({ day, clicks }))
       .sort((a, b) => a.day.localeCompare(b.day)),
+    hourly, clicksLast24h, clicksLast7d,
+    byContinent: countBy("continent"),
     recentClicks: events.slice(-50).reverse(),
   };
 }

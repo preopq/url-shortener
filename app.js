@@ -512,6 +512,178 @@ function bars(title, rows) {
       <strong>${r.clicks}</strong></div>`).join("");
 }
 
+
+// ===== Advanced statistics (area chart, donut, bars, world map) =====
+const STAT_COLORS = ["#1b4f72", "#38a3d1", "#7ec8e3", "#d9a441", "#e3c07f", "#5b8e7d", "#9b7ec8", "#c86b98"];
+const COUNTRY_CENTROIDS = {
+  NG:[9.6,7.5],GH:[7.9,-1.2],KE:[0.5,37.9],ZA:[-29,24.7],EG:[26.8,30.8],MA:[31.8,-6],DZ:[28,1.7],TN:[33.9,9.6],
+  CI:[7.5,-5.5],CM:[5.7,12.5],SN:[14.4,-14.5],ET:[9.1,40.5],TZ:[-6.4,34.9],UG:[1.4,32.4],AO:[-12.3,17.9],MZ:[-17.3,35.5],
+  US:[39.8,-98.6],CA:[56.1,-106.3],MX:[23.6,-102.6],BR:[-14.2,-51.9],AR:[-38.4,-63.6],CO:[4.6,-74.1],CL:[-31.8,-70.7],PE:[-9.2,-75],
+  GB:[54,-2.5],IE:[53.4,-8.2],FR:[46.6,2.5],DE:[51.1,10.4],ES:[40.2,-3.6],IT:[42.8,12.8],NL:[52.2,5.3],BE:[50.6,4.6],
+  CH:[46.8,8.2],AT:[47.6,14.1],SE:[62,15],NO:[64.5,11.5],DK:[56.3,9.5],FI:[64,26],PL:[51.9,19.4],PT:[39.6,-8],
+  RU:[60,90],UA:[48.4,31.2],TR:[39,35.2],AE:[24.2,54.3],SA:[24.6,45.1],QA:[25.3,51.2],IL:[31,34.9],IN:[21.1,78.4],
+  PK:[30.4,69.3],BD:[23.7,90.4],CN:[35,104.9],JP:[36.2,138.3],KR:[36.5,127.9],SG:[1.35,103.8],MY:[4.2,102.2],
+  ID:[-2.2,118],PH:[12.9,121.8],VN:[14.1,108.3],TH:[15.9,101],AU:[-25.3,133.8],NZ:[-41.8,172.8]
+};
+function countryLabel(code) {
+  if (!code || code === "Unknown") return "Unknown";
+  try {
+    const name = new Intl.DisplayNames(["en"], { type: "region" }).of(code);
+    const flag = /^[A-Z]{2}$/.test(code)
+      ? String.fromCodePoint(...[...code].map((c) => 127397 + c.charCodeAt(0))) : "";
+    return `${flag} ${name || code}`.trim();
+  } catch { return code; }
+}
+function pct(part, total) { return total ? Math.round(part / total * 100) : 0; }
+
+function areaChart(hourly) {
+  const data = (hourly && hourly.length === 24) ? hourly
+    : Array.from({ length: 24 }, (_, i) => ({ t: Date.now() - (23 - i) * 3600000, clicks: 0 }));
+  const W = 720, H = 240, padL = 38, padR = 12, padT = 16, padB = 30;
+  const max = Math.max(4, ...data.map((d) => d.clicks));
+  const niceMax = Math.ceil(max / 4) * 4;
+  const x = (i) => padL + i * (W - padL - padR) / 23;
+  const y = (v) => padT + (1 - v / niceMax) * (H - padT - padB);
+  const pts = data.map((d, i) => [x(i), y(d.clicks)]);
+  // smooth path (catmull-rom -> bezier)
+  let line = `M ${pts[0][0]} ${pts[0][1]}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(23, i + 2)];
+    const c1x = p1[0] + (p2[0] - p0[0]) / 6, c1y = p1[1] + (p2[1] - p0[1]) / 6;
+    const c2x = p2[0] - (p3[0] - p1[0]) / 6, c2y = p2[1] - (p3[1] - p1[1]) / 6;
+    line += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+  }
+  const area = `${line} L ${x(23)} ${y(0)} L ${x(0)} ${y(0)} Z`;
+  const grid = [0, .25, .5, .75, 1].map((f) => {
+    const v = Math.round(niceMax * f);
+    return `<line x1="${padL}" y1="${y(v)}" x2="${W - padR}" y2="${y(v)}" class="chart-grid"/>
+      <text x="${padL - 8}" y="${y(v) + 4}" class="chart-axis" text-anchor="end">${v}</text>`;
+  }).join("");
+  const labels = data.map((d, i) => i % 2 === 0
+    ? `<text x="${x(i)}" y="${H - 8}" class="chart-axis" text-anchor="middle">${new Date(d.t).getHours()}:00</text>` : "").join("");
+  const dots = data.map((d, i) => `<circle cx="${x(i)}" cy="${y(d.clicks)}" r="9" fill="transparent">
+      <title>${new Date(d.t).toLocaleString([], { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" })} — ${d.clicks} visit${d.clicks === 1 ? "" : "s"}</title></circle>
+    ${d.clicks ? `<circle cx="${x(i)}" cy="${y(d.clicks)}" r="3" class="chart-dot"/>` : ""}`).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart-svg" role="img" aria-label="Visits in the last 24 hours">
+    <defs><linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#38a3d1" stop-opacity=".55"/>
+      <stop offset="100%" stop-color="#38a3d1" stop-opacity=".04"/></linearGradient></defs>
+    ${grid}<path d="${area}" fill="url(#areaGrad)"/>
+    <path d="${line}" fill="none" stroke="#1b6ea8" stroke-width="2.5" stroke-linecap="round"/>
+    ${dots}${labels}</svg>`;
+}
+
+function donutChart(rows, total) {
+  const top = (rows || []).slice(0, 6);
+  if (!top.length || !total) return `<p class="hint">No data yet.</p>`;
+  const R = 84, C = 2 * Math.PI * R;
+  let offset = 0;
+  const segs = top.map((r, i) => {
+    const frac = r.clicks / total;
+    const seg = `<circle cx="110" cy="110" r="${R}" fill="none" stroke="${STAT_COLORS[i % STAT_COLORS.length]}"
+      stroke-width="34" stroke-dasharray="${Math.max(0, frac * C - 2)} ${C}"
+      stroke-dashoffset="${-offset * C}" transform="rotate(-90 110 110)">
+      <title>${esc(r.value)} — ${r.clicks} (${pct(r.clicks, total)}%)</title></circle>`;
+    offset += frac;
+    return seg;
+  }).join("");
+  const legend = top.map((r, i) => `<div class="legend-row">
+      <span class="legend-dot" style="background:${STAT_COLORS[i % STAT_COLORS.length]}"></span>
+      <span class="legend-name">${esc(r.value)}</span>
+      <strong>${r.clicks}</strong><span class="hint">${pct(r.clicks, total)}%</span></div>`).join("");
+  return `<div class="donut-wrap">
+    <svg viewBox="0 0 220 220" class="donut-svg" role="img" aria-label="Referrers chart">
+      <circle cx="110" cy="110" r="${R}" fill="none" stroke="#e8f2f8" stroke-width="34"/>${segs}
+      <text x="110" y="104" class="donut-num" text-anchor="middle">${total}</text>
+      <text x="110" y="128" class="donut-lbl" text-anchor="middle">visits</text></svg>
+    <div class="legend">${legend}</div></div>`;
+}
+
+function hBars(rows, total, format) {
+  const top = (rows || []).slice(0, 7);
+  if (!top.length) return `<p class="hint">No data yet.</p>`;
+  const max = Math.max(...top.map((r) => r.clicks));
+  return top.map((r, i) => `<div class="hbar-row">
+      <span class="hbar-name" title="${esc(r.value)}">${esc(format ? format(r.value) : r.value)}</span>
+      <div class="hbar-track"><div class="hbar-fill" style="width:${Math.max(2, Math.round(r.clicks / max * 100))}%;
+        background:linear-gradient(90deg,${STAT_COLORS[i % STAT_COLORS.length]}99,${STAT_COLORS[i % STAT_COLORS.length]})"></div></div>
+      <strong>${r.clicks}</strong><span class="hint hbar-pct">${pct(r.clicks, total)}%</span></div>`).join("");
+}
+
+const WORLD_POLYS = [
+  [[-168,66],[-140,70],[-125,71],[-110,68],[-95,69],[-85,66],[-80,62],[-78,58],[-65,50],[-60,46],[-70,42],[-74,39],[-76,35],[-80,32],[-81,26],[-84,30],[-89,30],[-94,29],[-97,26],[-97,22],[-94,18],[-90,21],[-87,21],[-88,16],[-83,9],[-79,9],[-83,15],[-90,14],[-95,16],[-102,18],[-105,20],[-110,24],[-114,29],[-117,33],[-122,37],[-124,46],[-130,54],[-145,60],[-160,58]],
+  [[-58,64],[-45,60],[-32,68],[-22,70],[-30,80],[-50,80],[-58,76]],
+  [[-79,9],[-72,12],[-64,10],[-52,5],[-44,-3],[-35,-8],[-39,-15],[-41,-23],[-48,-28],[-52,-33],[-58,-39],[-65,-41],[-65,-45],[-67,-50],[-69,-54],[-71,-54],[-74,-50],[-73,-44],[-73,-37],[-72,-30],[-70,-20],[-70,-18],[-75,-15],[-77,-12],[-80,-5],[-80,1],[-77,4]],
+  [[-17,15],[-16,21],[-13,27],[-9,31],[-6,35],[3,37],[10,37],[11,34],[20,32],[30,31],[34,28],[38,22],[40,15],[43,12],[48,11],[51,12],[48,5],[42,-2],[40,-10],[38,-18],[35,-24],[32,-29],[27,-34],[20,-35],[17,-32],[15,-27],[12,-18],[13,-12],[9,-1],[9,4],[3,6],[-3,5],[-8,5],[-13,8],[-17,12]],
+  [[-9,43],[-2,44],[0,46],[-5,48],[0,50],[5,53],[8,55],[10,57],[18,56],[21,59],[24,65],[30,70],[45,68],[60,69],[75,72],[90,75],[105,77],[120,73],[140,72],[160,70],[178,66],[170,60],[158,52],[142,50],[140,42],[135,35],[129,33],[122,31],[120,25],[110,20],[109,13],[106,9],[103,6],[100,8],[98,16],[94,18],[91,22],[87,21],[82,16],[79,10],[76,10],[73,18],[68,23],[61,25],[57,27],[52,26],[50,29],[47,30],[44,29],[43,12],[40,15],[39,21],[35,28],[34,31],[36,36],[30,36],[27,37],[23,36],[19,42],[15,38],[12,44],[7,44],[3,43],[-2,37],[-6,36],[-9,37],[-9,43]],
+  [[113,-22],[114,-28],[115,-34],[118,-35],[124,-33],[130,-32],[136,-35],[140,-38],[145,-38],[150,-37],[153,-30],[153,-25],[151,-20],[146,-19],[143,-15],[142,-11],[136,-12],[132,-11],[126,-14],[122,-17],[118,-20]],
+  [[167,-45],[172,-41],[174,-37],[176,-38],[174,-41],[169,-46]],
+  [[130,31],[133,34],[137,35],[140,36],[141,40],[142,44],[140,42],[139,38],[136,35],[132,33]]
+];
+function worldMap(byCountry, total) {
+  const W = 720, H = 340;
+  const px = (lon) => (lon + 180) / 360 * W;
+  const py = (lat) => (82 - lat) / 140 * H;
+  const land = WORLD_POLYS.map((poly) =>
+    `<polygon points="${poly.map(([lon, lat]) => `${px(lon).toFixed(1)},${py(lat).toFixed(1)}`).join(" ")}" class="map-land"/>`).join("");
+  const max = Math.max(1, ...(byCountry || []).map((r) => r.clicks));
+  const bubbles = (byCountry || []).filter((r) => COUNTRY_CENTROIDS[r.value]).map((r) => {
+    const [lat, lon] = COUNTRY_CENTROIDS[r.value];
+    const radius = 5 + 13 * Math.sqrt(r.clicks / max);
+    return `<circle cx="${px(lon)}" cy="${py(lat)}" r="${radius.toFixed(1)}" class="map-bubble">
+        <title>${esc(countryLabel(r.value))} — ${r.clicks} (${pct(r.clicks, total)}%)</title></circle>
+      <circle cx="${px(lon)}" cy="${py(lat)}" r="2.4" class="map-dot"/>`;
+  }).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart-svg map-svg" role="img" aria-label="Visits by country map">${land}${bubbles}</svg>`;
+}
+
+function renderAdvancedStats(s) {
+  const total = s.clicks || 0;
+  const tracked = (s.byCountry || []).reduce((a, r) => a + r.clicks, 0) || total;
+  const updated = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const dayRows = (s.clicksByDay || []).slice(-14)
+    .map((d) => ({ value: d.day.slice(5), clicks: d.clicks }));
+  return `<div class="adv-stats">
+    <div class="adv-head">
+      <div><div class="adv-title"><strong>${s.clicksLast24h ?? 0}</strong> tracked visits in the last day.</div>
+      <div class="hint">Last update at ${updated} · ${total} total clicks · ${s.clicksLast7d ?? 0} in the last 7 days</div></div>
+      <span class="badge premium">Live analytics</span>
+    </div>
+    <div class="stats-grid adv-kpis">
+      <div class="stat"><div class="num">${total}</div><div class="lbl">Total clicks</div></div>
+      <div class="stat"><div class="num">${s.uniqueVisitors ?? 0}</div><div class="lbl">Unique visitors</div></div>
+      <div class="stat"><div class="num">${(s.byCountry || []).filter((r) => r.value !== "Unknown").length}</div><div class="lbl">Countries</div></div>
+      <div class="stat"><div class="num">${(s.byReferrer || []).length}</div><div class="lbl">Referrers</div></div>
+      <div class="stat"><div class="num">${s.lastClickAt ? new Date(s.lastClickAt).toLocaleDateString() : "—"}</div><div class="lbl">Last click</div></div>
+    </div>
+    <section class="adv-panel">${areaChart(s.hourly)}</section>
+    <div class="adv-two">
+      <section class="adv-panel"><h3>Referrers.</h3>${donutChart(s.byReferrer, tracked)}</section>
+      <section class="adv-panel"><h3>Browsers.</h3>${hBars(s.byBrowser, tracked)}</section>
+    </div>
+    <div class="adv-two">
+      <section class="adv-panel"><h3>Countries.</h3>${worldMap(s.byCountry, tracked)}
+        <div class="map-top">${hBars(s.byCountry, tracked, countryLabel)}</div></section>
+      <section class="adv-panel"><h3>Operating systems.</h3>${hBars(s.byOs, tracked)}
+        <h3 class="adv-sub">Devices.</h3>${hBars(s.byDevice, tracked)}</section>
+    </div>
+    <div class="adv-two">
+      <section class="adv-panel"><h3>Cities.</h3>${hBars(s.byCity, tracked)}</section>
+      <section class="adv-panel"><h3>Campaigns &amp; sources.</h3>
+        ${hBars(s.byUtmCampaign, tracked)}${(s.byUtmSource || []).length ? `<h3 class="adv-sub">UTM sources.</h3>${hBars(s.byUtmSource, tracked)}` : ""}</section>
+    </div>
+    ${dayRows.length > 1 ? `<section class="adv-panel"><h3>Last 14 days.</h3>${hBars(dayRows, tracked)}</section>` : ""}
+    ${(s.recentClicks || []).length ? `<section class="adv-panel"><h3>Recent clicks.</h3>
+      <div style="overflow-x:auto"><table><thead><tr><th>When</th><th>Where</th><th>Referrer</th><th>Device</th></tr></thead>
+      <tbody>${s.recentClicks.slice(0, 10).map((c) => `<tr>
+        <td>${new Date(c.at).toLocaleString()}</td>
+        <td>${esc([c.city, c.region, c.country ? countryLabel(c.country) : ""].filter(Boolean).join(", ") || "Unknown")}</td>
+        <td>${esc(c.referrerHost || "Direct")}</td>
+        <td>${esc([c.device, c.browser, c.os].filter(Boolean).join(" · "))}</td></tr>`).join("")}</tbody></table></div></section>`
+      : `<p class="hint">No clicks yet — share your short link and visits will appear here in real time.</p>`}
+  </div>`;
+}
+
 async function viewDashboard() {
   if (!me) { location.hash = "#/login"; return; }
   const premium = isPremium();
@@ -707,29 +879,7 @@ async function toggleStats(alias) {
           <a href="#/pricing"><strong>Upgrade →</strong></a></div>`;
       return;
     }
-    row.firstElementChild.innerHTML = `
-      <div class="stats-grid">
-        <div class="stat"><div class="num">${s.clicks}</div><div class="lbl">Total clicks</div></div>
-        <div class="stat"><div class="num">${s.uniqueVisitors}</div><div class="lbl">Unique visitors</div></div>
-        <div class="stat"><div class="num">${s.byCountry.length}</div><div class="lbl">Countries</div></div>
-        <div class="stat"><div class="num">${s.byReferrer.length}</div><div class="lbl">Referrers</div></div>
-      </div>
-      ${bars("🌍 Countries", s.byCountry)}
-      ${bars("🏙️ Cities", s.byCity)}
-      ${bars("↩️ Referrers", s.byReferrer)}
-      ${bars("🎯 UTM campaigns", s.byUtmCampaign)}
-      ${bars("📱 Devices", s.byDevice)}
-      ${bars("🧭 Browsers", s.byBrowser)}
-      ${s.clicksByDay.length ? `<h3>📅 Clicks by day</h3>
-        <p class="hint">${s.clicksByDay.map((d) => `${d.day}: ${d.clicks}`).join(" · ")}</p>` : ""}
-      ${s.recentClicks.length ? `<h3>Recent clicks</h3>
-        <div style="overflow-x:auto"><table><thead><tr><th>When</th><th>Where</th>
-        <th>Referrer</th><th>Device</th></tr></thead><tbody>
-        ${s.recentClicks.slice(0, 10).map((c) => `<tr>
-          <td>${new Date(c.at).toLocaleString()}</td>
-          <td>${esc([c.city, c.region, c.country].filter(Boolean).join(", "))}</td>
-          <td>${esc(c.referrerHost)}</td><td>${esc(c.device)} · ${esc(c.browser)}</td>
-        </tr>`).join("")}</tbody></table></div>` : "<p class='hint'>No clicks yet.</p>"}`;
+    row.firstElementChild.innerHTML = renderAdvancedStats(s);
   } catch (err) { row.firstElementChild.innerHTML = errorBox(err.message); }
 }
 
@@ -954,21 +1104,7 @@ async function viewAdmin() {
           ${l.hasPassword ? "🔒 Password protected · " : ""}
           ${l.expiresAt ? "Expires " + new Date(l.expiresAt).toLocaleDateString() + " · " : ""}
           ${l.clickLimit ? "Click limit " + l.clickLimit : ""}</p>
-        <div class="stats-grid">
-          <div class="stat"><div class="num">${st.clicks}</div><div class="lbl">Total clicks</div></div>
-          <div class="stat"><div class="num">${st.uniqueVisitors}</div><div class="lbl">Unique visitors</div></div>
-          <div class="stat"><div class="num">${st.lastClickAt ? new Date(st.lastClickAt).toLocaleDateString() : "—"}</div><div class="lbl">Last click</div></div>
-        </div>
-        ${barList("Countries", st.byCountry)}${barList("Cities", st.byCity)}
-        ${barList("Referrers", st.byReferrer)}${barList("Devices", st.byDevice)}
-        ${barList("Browsers", st.byBrowser)}${barList("UTM campaigns", st.byUtmCampaign)}
-        ${st.recentClicks && st.recentClicks.length ? `<h3>Recent clicks</h3>
-          <div style="overflow-x:auto"><table><thead><tr><th>When</th><th>Location</th><th>Referrer</th><th>Device</th></tr></thead>
-          <tbody>${st.recentClicks.slice(0, 10).map((c) => `<tr>
-            <td>${new Date(c.at).toLocaleString()}</td>
-            <td>${esc([c.city, c.country].filter(Boolean).join(", ") || "Unknown")}</td>
-            <td>${esc(c.referrerHost || "Direct")}</td><td>${esc(c.device || "")}</td></tr>`).join("")}
-          </tbody></table></div>` : "<p class='hint'>No clicks recorded yet.</p>"}
+        ${renderAdvancedStats(st)}
         <h3 style="margin-top:22px">✏️ Edit this link</h3>
         <form id="admin-edit-form">
           <label>Destination URL</label>
