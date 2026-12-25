@@ -2,13 +2,9 @@ services:
   - type: web
     name: sniplink
     runtime: node
-    plan: starter
+    plan: free
     buildCommand: "true"
     startCommand: node server.js
-    disk:
-      name: sniplink-data
-      mountPath: /opt/render/project/src/data
-      sizeGB: 1
     envVars:
       - key: ADMIN_EMAIL
         sync: false
@@ -26,3 +22,9 @@ services:
         sync: false
       - key: MAIL_FROM
         sync: false
+# NOTE: free tier has no persistent disk, so data/links-db.json resets on
+# restart/redeploy. To sell for real, upgrade to plan: starter and add:
+#    disk:
+#      name: sniplink-data
+#      mountPath: /opt/render/project/src/data
+#      sizeGB: 1
