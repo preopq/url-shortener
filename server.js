@@ -979,7 +979,7 @@ const server = http.createServer(async (req, res) => {
       if (blogPath !== null) {
         let file = null;
         if (blogPath === "index") file = "blog/index.html";
-        else if (/^img\/[a-z0-9-]+\.png$/.test(blogPath)) file = "blog/" + blogPath;
+        else if (/^(blog\/)?img\/[a-z0-9-]+\.png$/.test(blogPath)) file = "blog/img/" + blogPath.split("/").pop();
         else if (blogPath === "sitemap.xml" || blogPath === "robots.txt") file = "blog/" + blogPath;
         else if (/^[a-z0-9-]+$/.test(blogPath)) file = "blog/" + blogPath + ".html";
         if (file && fs.existsSync(path.join(ROOT, file))) {
@@ -988,7 +988,7 @@ const server = http.createServer(async (req, res) => {
             "X-Content-Type-Options": "nosniff" });
           return res.end(fs.readFileSync(path.join(ROOT, file)));
         }
-        if (isBlogHost) return fail(res, 404, "Article not found.");
+        // fall through to static files (styles.css, logo, icons) on blog host too
       }
     }
 
