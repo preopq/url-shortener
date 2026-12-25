@@ -181,6 +181,24 @@ async function call(base, method, urlPath, body, headers = {}) {
     const bannedHit = await call(base, "GET", "/promo");
     assert.equal(bannedHit.status, 403);
     await call(base, "POST", "/api/admin/links/promo/unban");
+
+    // admin can view any link with full stats and edit it
+    const detail = await call(base, "GET", "/api/admin/links/promo");
+    assert.equal(detail.status, 200);
+    assert.equal(detail.json.link.ownerEmail, "free@example.com");
+    assert.ok(detail.json.stats.clicks >= 1);
+    assert.ok(Array.isArray(detail.json.stats.byCountry));
+    const edited = await call(base, "PATCH", "/api/admin/links/promo",
+      { url: "https://example.com/edited", title: "Edited by admin",
+        newAlias: "promo-edited" });
+    assert.equal(edited.status, 200);
+    assert.equal(edited.json.link.alias, "promo-edited");
+    const editedHit = await call(base, "GET", "/promo-edited");
+    assert.equal(editedHit.status, 302);
+    assert.equal(editedHit.headers.get("location"), "https://example.com/edited");
+    const renameBack = await call(base, "PATCH", "/api/admin/links/promo-edited",
+      { url: "https://example.com/ng", newAlias: "promo" });
+    assert.equal(renameBack.json.link.alias, "promo");
     const banUser = await call(base, "POST",
       `/api/admin/users/${freeUserId}/ban`);
     assert.equal(banUser.json.user.banned, true);

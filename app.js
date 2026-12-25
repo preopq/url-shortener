@@ -862,21 +862,33 @@ async function viewAdmin() {
     const area = document.getElementById("admin-area");
     area.innerHTML = "<p class='hint'>Loading links…</p>";
     const { links } = await api("/api/admin/links");
-    area.innerHTML = `<div style="overflow-x:auto"><table>
+    area.innerHTML = `
+      <input id="link-search" type="search" placeholder="🔎 Search alias, destination or owner…"
+        style="margin-bottom:12px">
+      <div style="overflow-x:auto"><table>
       <thead><tr><th>Short link</th><th>Destination</th><th>Owner</th>
-      <th>Clicks</th><th>Actions</th></tr></thead><tbody>
-      ${links.map((l) => `<tr>
+      <th>Clicks</th><th>Actions</th></tr></thead><tbody id="link-rows">
+      ${links.map((l) => `<tr data-search="${esc((l.alias + " " + l.url + " " + l.ownerEmail).toLowerCase())}">
         <td><a href="${esc(l.shortUrl)}" target="_blank" rel="noopener">/${esc(l.alias)}</a>
-          ${l.banned ? '<span class="badge banned">Banned</span>' : ""}</td>
+          ${l.banned ? '<span class="badge banned">Banned</span>' : ""}
+          ${l.hasPassword ? ' 🔒' : ""}</td>
         <td><div class="dest">${esc(l.url)}</div></td>
         <td>${esc(l.ownerEmail)}</td><td>${l.clicks}</td>
         <td><div class="actions">
+          <button class="small" data-link-view="${esc(l.alias)}">View / Stats</button>
+          <button class="small" data-link-edit="${esc(l.alias)}">Edit</button>
           ${l.banned
             ? `<button class="small" data-link-act="unban" data-alias="${esc(l.alias)}">Unban</button>`
-            : `<button class="small danger" data-link-act="ban" data-alias="${esc(l.alias)}">Ban link</button>`}
+            : `<button class="small danger" data-link-act="ban" data-alias="${esc(l.alias)}">Ban</button>`}
           <button class="small danger" data-link-delete="${esc(l.alias)}">Delete</button>
         </div></td></tr>`).join("")}
-      </tbody></table></div>`;
+      </tbody></table></div>
+      <div id="link-detail"></div>`;
+    document.getElementById("link-search").addEventListener("input", (e) => {
+      const q = e.target.value.toLowerCase();
+      area.querySelectorAll("#link-rows tr").forEach((r) =>
+        r.style.display = r.dataset.search.includes(q) ? "" : "none");
+    });
     area.querySelectorAll("[data-link-act]").forEach((b) =>
       b.addEventListener("click", async () => {
         await api(`/api/admin/links/${b.dataset.alias}/${b.dataset.linkAct}`, { method: "POST" });
@@ -888,6 +900,112 @@ async function viewAdmin() {
         await api(`/api/admin/links/${b.dataset.linkDelete}`, { method: "DELETE" });
         showLinks();
       }));
+    area.querySelectorAll("[data-link-view]").forEach((b) =>
+      b.addEventListener("click", () => showLinkDetail(b.dataset.linkView, false)));
+    area.querySelectorAll("[data-link-edit]").forEach((b) =>
+      b.addEventListener("click", () => showLinkDetail(b.dataset.linkEdit, true)));
+  };
+
+  const barList = (title, rows) => {
+    if (!rows || !rows.length) return "";
+    const max = Math.max(...rows.map((r) => r.clicks), 1);
+    return `<h3>${title}</h3>` + rows.slice(0, 8).map((r) => `
+      <div class="bar-row"><span>${esc(r.value)}</span>
+      <span class="bar-track"><span class="bar-fill" style="display:block;width:${Math.round(r.clicks / max * 100)}%"></span></span>
+      <span>${r.clicks}</span></div>`).join("");
+  };
+
+  const showLinkDetail = async (alias, edit) => {
+    const box = document.getElementById("link-detail");
+    box.innerHTML = "<p class='hint'>Loading link…</p>";
+    try {
+      const { link: l, stats: st } = await api(`/api/admin/links/${alias}`);
+      box.innerHTML = `
+      <section class="card" style="margin-top:18px">
+        <div class="row-between"><h2>/${esc(l.alias)} ${l.banned ? '<span class="badge banned">Banned</span>' : ""}</h2>
+        <button class="small" id="detail-close">Close ✕</button></div>
+        <p><a href="${esc(l.shortUrl)}" target="_blank" rel="noopener">${esc(l.shortUrl)}</a>
+        → <span style="word-break:break-all">${esc(l.url)}</span></p>
+        <p class="hint">Owner: <strong>${esc(l.ownerName || "")} ${esc(l.ownerEmail)}</strong> ·
+          Created ${new Date(l.createdAt).toLocaleString()} ·
+          ${l.hasPassword ? "🔒 Password protected · " : ""}
+          ${l.expiresAt ? "Expires " + new Date(l.expiresAt).toLocaleDateString() + " · " : ""}
+          ${l.clickLimit ? "Click limit " + l.clickLimit : ""}</p>
+        <div class="stats-grid">
+          <div class="stat"><div class="num">${st.clicks}</div><div class="lbl">Total clicks</div></div>
+          <div class="stat"><div class="num">${st.uniqueVisitors}</div><div class="lbl">Unique visitors</div></div>
+          <div class="stat"><div class="num">${st.lastClickAt ? new Date(st.lastClickAt).toLocaleDateString() : "—"}</div><div class="lbl">Last click</div></div>
+        </div>
+        ${barList("Countries", st.byCountry)}${barList("Cities", st.byCity)}
+        ${barList("Referrers", st.byReferrer)}${barList("Devices", st.byDevice)}
+        ${barList("Browsers", st.byBrowser)}${barList("UTM campaigns", st.byUtmCampaign)}
+        ${st.recentClicks && st.recentClicks.length ? `<h3>Recent clicks</h3>
+          <div style="overflow-x:auto"><table><thead><tr><th>When</th><th>Location</th><th>Referrer</th><th>Device</th></tr></thead>
+          <tbody>${st.recentClicks.slice(0, 10).map((c) => `<tr>
+            <td>${new Date(c.at).toLocaleString()}</td>
+            <td>${esc([c.city, c.country].filter(Boolean).join(", ") || "Unknown")}</td>
+            <td>${esc(c.referrerHost || "Direct")}</td><td>${esc(c.device || "")}</td></tr>`).join("")}
+          </tbody></table></div>` : "<p class='hint'>No clicks recorded yet.</p>"}
+        <h3 style="margin-top:22px">✏️ Edit this link</h3>
+        <form id="admin-edit-form">
+          <label>Destination URL</label>
+          <input id="ae-url" type="url" required value="${esc(l.url)}">
+          <label>Alias (rename)</label>
+          <div class="alias-row"><span class="alias-prefix">sniplink.xyz/</span>
+            <input id="ae-alias" value="${esc(l.alias)}" pattern="[A-Za-z0-9][A-Za-z0-9_-]{1,39}"></div>
+          <label>Title</label>
+          <input id="ae-title" value="${esc(l.title || "")}" placeholder="Optional title">
+          <label>Password <span class="optional">(leave blank to keep, type REMOVE to clear)</span></label>
+          <input id="ae-password" type="text" placeholder="${l.hasPassword ? "Currently password protected" : "No password"}">
+          <label>Expiry date <span class="optional">(optional)</span></label>
+          <input id="ae-expiry" type="date" value="${l.expiresAt ? new Date(l.expiresAt).toISOString().slice(0, 10) : ""}">
+          <label>Click limit <span class="optional">(optional)</span></label>
+          <input id="ae-limit" type="number" min="1" value="${l.clickLimit || ""}">
+          <label>Geo redirects <span class="optional">(one per line: NG=https://… or city:Lagos=https://…)</span></label>
+          <textarea id="ae-geo" rows="3" placeholder="NG=https://example.ng&#10;GH=https://example.com.gh">${esc((l.geoRedirects || []).map((g) => `${g.type === "country" ? g.value : g.type + ":" + g.value}=${g.url}`).join("\n"))}</textarea>
+          <div class="actions" style="margin-top:14px">
+            <button class="primary" type="submit">Save changes</button>
+            <button type="button" class="danger" id="ae-delete">Delete link</button>
+          </div>
+          <div id="ae-msg"></div>
+        </form>
+      </section>`;
+      box.scrollIntoView({ behavior: "smooth" });
+      document.getElementById("detail-close").addEventListener("click", () => box.innerHTML = "");
+      if (edit) document.getElementById("ae-url").focus();
+      document.getElementById("ae-delete").addEventListener("click", async () => {
+        if (!confirm(`Delete /${l.alias} permanently?`)) return;
+        await api(`/api/admin/links/${l.alias}`, { method: "DELETE" });
+        showLinks();
+      });
+      document.getElementById("admin-edit-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const msg = document.getElementById("ae-msg");
+        const geo = document.getElementById("ae-geo").value.split("\n").map((s) => s.trim()).filter(Boolean)
+          .map((line) => {
+            const i = line.indexOf("=");
+            const key = line.slice(0, i).trim(), url = line.slice(i + 1).trim();
+            if (key.includes(":")) { const [type, value] = key.split(":"); return { type: type.trim(), value: value.trim(), url }; }
+            return { type: "country", value: key.toUpperCase(), url };
+          });
+        const pw = document.getElementById("ae-password").value;
+        const body = {
+          url: document.getElementById("ae-url").value.trim(),
+          newAlias: document.getElementById("ae-alias").value.trim().toLowerCase(),
+          title: document.getElementById("ae-title").value.trim() || null,
+          expiresAt: document.getElementById("ae-expiry").value || null,
+          clickLimit: document.getElementById("ae-limit").value ? Number(document.getElementById("ae-limit").value) : null,
+          geoRedirects: geo,
+        };
+        if (pw === "REMOVE") body.password = "";
+        else if (pw) body.password = pw;
+        try {
+          const { link } = await api(`/api/admin/links/${l.alias}`, { method: "PATCH", body });
+          msg.innerHTML = `<p class="success">Saved ✓ — now sniplink.xyz/${esc(link.alias)}</p>`;
+          setTimeout(showLinks, 900);
+        } catch (err) { msg.innerHTML = errorBox(err.message); }
+      });
+    } catch (err) { box.innerHTML = errorBox(err.message); }
   };
 
   document.getElementById("tab-users").addEventListener("click", showUsers);

@@ -947,6 +947,49 @@ const server = http.createServer(async (req, res) => {
         delete db.links[alias]; persist();
         return sendJson(res, 200, { deleted: alias });
       }
+      if (adminDeleteLink && method === "GET") {
+        const link = db.links[adminDeleteLink[1].toLowerCase()];
+        if (!link) return fail(res, 404, "Link not found.");
+        const owner = link.ownerId ? db.users[link.ownerId] : null;
+        return sendJson(res, 200, {
+          link: { ...publicLink(req, link),
+            ownerEmail: owner ? owner.email : "guest",
+            ownerName: owner ? owner.name : null,
+            geoRedirects: link.geoRedirects || [] },
+          stats: summarise(link, true),
+        });
+      }
+      if (adminDeleteLink && method === "PATCH") {
+        const alias = adminDeleteLink[1].toLowerCase();
+        const link = db.links[alias];
+        if (!link) return fail(res, 404, "Link not found.");
+        const body = await readBody(req);
+        if (body.url) link.url = validUrl(body.url);
+        if (body.title !== undefined) link.title = body.title ? String(body.title).slice(0, 120) : null;
+        if (body.tags !== undefined) link.tags = Array.isArray(body.tags) ? body.tags.slice(0, 10).map(String) : [];
+        if (body.geoRedirects !== undefined) link.geoRedirects = normaliseGeoRedirects(body.geoRedirects);
+        if (body.expiresAt !== undefined)
+          link.expiresAt = body.expiresAt ? Date.parse(body.expiresAt) : null;
+        if (body.clickLimit !== undefined)
+          link.clickLimit = body.clickLimit ? Number(body.clickLimit) : null;
+        if (body.password !== undefined)
+          link.passwordHash = body.password ? hashPassword(String(body.password)) : null;
+        if (body.banned !== undefined) link.banned = !!body.banned;
+        if (body.newAlias) {
+          const next = String(body.newAlias).trim().toLowerCase();
+          if (!/^[a-z0-9][a-z0-9_-]{1,39}$/.test(next))
+            return fail(res, 400, "Alias must be 2-40 letters, numbers, - or _.");
+          if (RESERVED.has(next)) return fail(res, 400, "That alias is reserved.");
+          if (next !== alias && db.links[next]) return fail(res, 409, "That alias is already taken.");
+          if (next !== alias) {
+            delete db.links[alias];
+            link.alias = next;
+            db.links[next] = link;
+          }
+        }
+        persist();
+        return sendJson(res, 200, { link: publicLink(req, link) });
+      }
       return fail(res, 404, "Unknown admin endpoint.");
     }
 
