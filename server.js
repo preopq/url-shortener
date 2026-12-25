@@ -45,7 +45,8 @@ const PRICES = {
 const FREE_LINK_LIMIT = Number(process.env.FREE_LINK_LIMIT) || 25; // per month
 
 const RESERVED = new Set(["index", "404", "links", "app", "styles", "api",
-  "admin", "health", "login", "signup", "pricing", "dashboard", "favicon.ico"]);
+  "admin", "health", "login", "signup", "pricing", "dashboard", "favicon.ico",
+  "privacy", "terms"]);
 const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css",
   ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml" };
 
@@ -968,7 +969,9 @@ const server = http.createServer(async (req, res) => {
 
     // ----- static files -----
     const staticFiles = { "/": "index.html", "/index.html": "index.html",
-      "/styles.css": "styles.css", "/app.js": "app.js", "/links.json": "links.json" };
+      "/styles.css": "styles.css", "/app.js": "app.js", "/links.json": "links.json",
+      "/privacy": "privacy.html", "/privacy.html": "privacy.html",
+      "/terms": "terms.html", "/terms.html": "terms.html" };
     if (staticFiles[pathname] && method === "GET") {
       const file = path.join(ROOT, staticFiles[pathname]);
       res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "text/plain",
