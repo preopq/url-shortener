@@ -61,6 +61,7 @@ try {
 db.users = db.users || {}; db.links = db.links || {};
 db.sessions = db.sessions || {}; db.resets = db.resets || {};
 db.payments = db.payments || [];
+db.pendingSignups = db.pendingSignups || {};
 
 function persist() {
   fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
@@ -634,7 +635,8 @@ const server = http.createServer(async (req, res) => {
         `${originOf(req)}/#/${user.role === "admin" ? "admin" : "dashboard"}` });
       return res.end();
     }
-    if (pathname === "/api/auth/register" && method === "POST") {
+    // Manual sign-up requires email verification: start -> code emailed -> verify creates account.
+    if ((pathname === "/api/auth/register" || pathname === "/api/auth/register/start") && method === "POST") {
       if (rateLimited("reg:" + clientIp(req), 10, 3600000))
         return fail(res, 429, "Too many sign-ups. Try again later.");
       const body = await readBody(req);
@@ -646,18 +648,74 @@ const server = http.createServer(async (req, res) => {
         return fail(res, 400, "Password must be at least 8 characters.");
       if (findUserByEmail(email))
         return fail(res, 409, "An account with this email already exists. Log in instead.");
-      const isAdmin = ADMIN_EMAIL && email === ADMIN_EMAIL;
-      const user = { id: id(), name, email,
+      const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
+      db.pendingSignups[email] = { name, email,
         passwordHash: hashPassword(String(body.password)),
+        codeHash: sha256(email + ":" + code), attempts: 0,
+        expiresAt: now() + 15 * 60000, createdAt: now() };
+      persist();
+      const sent = await sendEmail(email, "Your SnipLink verification code",
+        `<div style="font-family:system-ui,sans-serif;max-width:480px;margin:auto">` +
+        `<h2>Verify your email</h2><p>Hi ${name},</p><p>Your SnipLink verification code is:</p>` +
+        `<p style="font-size:34px;font-weight:800;letter-spacing:8px;color:#1b4f72">${code}</p>` +
+        `<p>Enter it on the sign-up page to create your account. It expires in 15 minutes.</p>` +
+        `<p>If you didn't request this, ignore this email.</p></div>`);
+      if (!sent && process.env.ALLOW_DEV_VERIFICATION_CODE !== "1") {
+        delete db.pendingSignups[email]; persist();
+        return fail(res, 502, "We couldn't send the verification email. Please try again shortly.");
+      }
+      return sendJson(res, 200, { ok: true, verificationRequired: true, email,
+        ...(process.env.ALLOW_DEV_VERIFICATION_CODE === "1" ? { devCode: code } : {}),
+        message: "We sent a 6-digit verification code to your email." });
+    }
+    if (pathname === "/api/auth/register/resend" && method === "POST") {
+      if (rateLimited("regresend:" + clientIp(req), 5, 3600000))
+        return fail(res, 429, "Too many code requests. Try again later.");
+      const body = await readBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      const pending = db.pendingSignups[email];
+      if (!pending) return fail(res, 400, "No pending sign-up for this email. Start again.");
+      const code = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
+      pending.codeHash = sha256(email + ":" + code); pending.attempts = 0;
+      pending.expiresAt = now() + 15 * 60000; persist();
+      const sent = await sendEmail(email, "Your SnipLink verification code",
+        `<div style="font-family:system-ui,sans-serif;max-width:480px;margin:auto">` +
+        `<h2>Verify your email</h2><p>Your new SnipLink verification code is:</p>` +
+        `<p style="font-size:34px;font-weight:800;letter-spacing:8px;color:#1b4f72">${code}</p>` +
+        `<p>It expires in 15 minutes. If you didn't request this, ignore this email.</p></div>`);
+      if (!sent) return fail(res, 502, "We couldn't send the verification email. Please try again shortly.");
+      return sendJson(res, 200, { ok: true, message: "A new code is on its way." });
+    }
+    if (pathname === "/api/auth/register/verify" && method === "POST") {
+      if (rateLimited("regverify:" + clientIp(req), 20, 3600000))
+        return fail(res, 429, "Too many attempts. Try again later.");
+      const body = await readBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      const pending = db.pendingSignups[email];
+      if (!pending || pending.expiresAt < now())
+        return fail(res, 400, "This code has expired. Request a new one.");
+      if (pending.attempts >= 5) {
+        delete db.pendingSignups[email]; persist();
+        return fail(res, 429, "Too many wrong codes. Start sign-up again.");
+      }
+      if (sha256(email + ":" + String(body.code || "").trim()) !== pending.codeHash) {
+        pending.attempts++; persist();
+        return fail(res, 400, "Incorrect code. Check your email and try again.");
+      }
+      if (findUserByEmail(email))
+        return fail(res, 409, "An account with this email already exists. Log in instead.");
+      const isAdmin = ADMIN_EMAIL && email === ADMIN_EMAIL;
+      const user = { id: id(), name: pending.name, email,
+        passwordHash: pending.passwordHash, emailVerified: true,
         role: isAdmin ? "admin" : "user",
         plan: isAdmin ? "premium" : "free", planExpiresAt: null,
         banned: false, apiKeys: [], createdAt: now() };
       db.users[user.id] = user;
+      delete db.pendingSignups[email];
       createSession(req, res, user.id);
       persist();
       return sendJson(res, 201, { user: publicUser(user) });
     }
-
     if (pathname === "/api/auth/login" && method === "POST") {
       if (rateLimited("login:" + clientIp(req), 20, 900000))
         return fail(res, 429, "Too many login attempts. Try again later.");

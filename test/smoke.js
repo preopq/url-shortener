@@ -8,6 +8,7 @@ process.env.DB_FILE = path.join(
   fs.mkdtempSync(path.join(os.tmpdir(), "sniplink-")), "db.json");
 process.env.ADMIN_EMAIL = "admin@example.com";
 process.env.ALLOW_DEV_RESET_LINK = "1";
+process.env.ALLOW_DEV_VERIFICATION_CODE = "1";
 const server = require("../server.js");
 
 let cookie = "";
@@ -26,6 +27,16 @@ async function call(base, method, urlPath, body, headers = {}) {
   return { status: res.status, json, text, headers: res.headers };
 }
 
+async function registerVerified(base, name, email, password) {
+  const start = await call(base, "POST", "/api/auth/register/start", { name, email, password });
+  assert.equal(start.status, 200);
+  assert.equal(start.json.verificationRequired, true);
+  assert.match(start.json.devCode, /^\d{6}$/);
+  const wrong = await call(base, "POST", "/api/auth/register/verify",
+    { email, code: start.json.devCode === "000000" ? "111111" : "000000" });
+  assert.equal(wrong.status, 400);
+  return call(base, "POST", "/api/auth/register/verify", { email, code: start.json.devCode });
+}
 (async () => {
   await new Promise((r) => server.listen(0, r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -49,8 +60,7 @@ async function call(base, method, urlPath, body, headers = {}) {
 
     // register free user
     cookie = "";
-    const reg = await call(base, "POST", "/api/auth/register",
-      { name: "Free User", email: "free@example.com", password: "password123" });
+    const reg = await registerVerified(base, "Free User", "free@example.com", "password123");
     assert.equal(reg.status, 201);
     assert.equal(reg.json.user.plan, "free");
     assert.ok(cookie.includes("sniplink_session"));
@@ -104,8 +114,7 @@ async function call(base, method, urlPath, body, headers = {}) {
 
     // admin registers (ADMIN_EMAIL) and grants premium
     cookie = "";
-    const admin = await call(base, "POST", "/api/auth/register",
-      { name: "Owner", email: "admin@example.com", password: "adminpass123" });
+    const admin = await registerVerified(base, "Owner", "admin@example.com", "adminpass123");
     assert.equal(admin.json.user.role, "admin");
     assert.equal(admin.json.user.plan, "premium");
     const overview = await call(base, "GET", "/api/admin/overview");
@@ -226,8 +235,7 @@ async function call(base, method, urlPath, body, headers = {}) {
 
     // non-admin can't reach admin endpoints
     cookie = "";
-    await call(base, "POST", "/api/auth/register",
-      { name: "Other", email: "other@example.com", password: "password123" });
+    await registerVerified(base, "Other", "other@example.com", "password123");
     const forbidden = await call(base, "GET", "/api/admin/users");
     assert.equal(forbidden.status, 403);
 

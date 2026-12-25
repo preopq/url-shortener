@@ -347,7 +347,8 @@ async function viewPricing() {
 function viewSignup() {
   app.innerHTML = `<section class="card narrow">
     <h1 class="page">Create your free account</h1>
-    <p class="hint">Keep all your links in one place and track their clicks.</p>
+    <p class="hint">Keep all your links in one place and track their clicks.
+      We'll email you a verification code to confirm your address.</p>
     <div id="google-slot"></div>
     <form id="signup-form">
       <label for="name">Your name</label>
@@ -358,23 +359,76 @@ function viewSignup() {
       <input id="password" type="password" required minlength="8"
         autocomplete="new-password" placeholder="At least 8 characters">
       <div id="form-error"></div>
-      <button class="primary" style="width:100%;margin-top:20px;padding:14px">Sign up free</button>
+      <button class="primary" id="signup-btn" style="width:100%;margin-top:20px;padding:14px">Email me a verification code</button>
+    </form>
+    <form id="verify-form" hidden>
+      <p class="result" id="verify-msg"></p>
+      <label for="code">6-digit verification code</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}"
+        maxlength="6" required placeholder="123456"
+        style="font-size:1.6rem;letter-spacing:10px;text-align:center;font-weight:800">
+      <div id="verify-error"></div>
+      <button class="primary" id="verify-btn" style="width:100%;margin-top:20px;padding:14px">Verify &amp; create account</button>
+      <p class="hint" style="text-align:center;margin-top:14px">
+        Didn't get it? <a href="#" id="resend-code">Resend code</a> ·
+        <a href="#" id="change-email">Use a different email</a></p>
     </form>
     <p class="hint" style="text-align:center;margin-top:16px">
       Already have an account? <a href="#/login">Log in</a></p>
   </section>`;
   googleButton().then((h) => { const el = document.getElementById("google-slot"); if (el) el.innerHTML = h; });
+  let pendingEmail = "";
   document.getElementById("signup-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const btn = document.getElementById("signup-btn");
+    btn.disabled = true; btn.textContent = "Sending code…";
     try {
-      const { user } = await api("/api/auth/register", { method: "POST", body: {
+      const email = document.getElementById("email").value.trim();
+      await api("/api/auth/register/start", { method: "POST", body: {
         name: document.getElementById("name").value,
-        email: document.getElementById("email").value,
+        email,
         password: document.getElementById("password").value } });
-      me = user; renderNav(); location.hash = "#/dashboard";
+      pendingEmail = email;
+      document.getElementById("signup-form").hidden = true;
+      document.getElementById("verify-form").hidden = false;
+      document.getElementById("verify-msg").innerHTML =
+        `📧 We sent a 6-digit code to <strong>${esc(email)}</strong>. Enter it below — it expires in 15 minutes. Check spam if you don't see it.`;
+      document.getElementById("code").focus();
     } catch (err) {
       document.getElementById("form-error").innerHTML = errorBox(err.message);
+      btn.disabled = false; btn.textContent = "Email me a verification code";
     }
+  });
+  document.getElementById("verify-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("verify-btn");
+    btn.disabled = true; btn.textContent = "Verifying…";
+    try {
+      const { user } = await api("/api/auth/register/verify", { method: "POST", body: {
+        email: pendingEmail, code: document.getElementById("code").value.trim() } });
+      me = user; renderNav(); location.hash = "#/dashboard";
+    } catch (err) {
+      document.getElementById("verify-error").innerHTML = errorBox(err.message);
+      btn.disabled = false; btn.textContent = "Verify & create account";
+    }
+  });
+  document.getElementById("resend-code").addEventListener("click", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/auth/register/resend", { method: "POST", body: { email: pendingEmail } });
+      document.getElementById("verify-error").innerHTML =
+        `<p class="success">A new code is on its way to ${esc(pendingEmail)}.</p>`;
+    } catch (err) {
+      document.getElementById("verify-error").innerHTML = errorBox(err.message);
+    }
+  });
+  document.getElementById("change-email").addEventListener("click", (e) => {
+    e.preventDefault();
+    document.getElementById("verify-form").hidden = true;
+    const form = document.getElementById("signup-form");
+    form.hidden = false;
+    const btn = document.getElementById("signup-btn");
+    btn.disabled = false; btn.textContent = "Email me a verification code";
   });
 }
 function viewLogin() {

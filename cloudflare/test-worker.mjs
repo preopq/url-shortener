@@ -5,10 +5,19 @@ import worker from "./worker.js";
 // ---- mock D1: supports the SQL patterns worker.js uses ----
 function mockD1() {
   const tables = { users: new Map(), links: new Map(), sessions: new Map(),
-    resets: new Map(), payments: new Map() };
+    resets: new Map(), payments: new Map(), pending_signups: new Map() };
   const pk = { users: "id", links: "alias", sessions: "token_hash",
-    resets: "token_hash", payments: "id" };
+    resets: "token_hash", payments: "id", pending_signups: "email" };
   function run(sql, params) {
+    if (/^CREATE TABLE/i.test(sql.trim())) return { rows: [] };
+    let u = sql.match(/UPDATE (\w+) SET (.+?) WHERE (\w+) = \?/i);
+    if (u) {
+      const cols = u[2].split(",").map((s) => s.trim().split("=")[0].trim());
+      for (const r of tables[u[1]].values())
+        if (r[u[3]] === params[params.length - 1])
+          cols.forEach((c, i) => { r[c] = params[i]; });
+      return { rows: [] };
+    }
     let m = sql.match(/INSERT OR REPLACE INTO (\w+) \(([^)]+)\) VALUES/i);
     if (m) {
       const cols = m[2].split(",").map((s) => s.trim());
@@ -58,7 +67,7 @@ const mockAssets = {
 };
 const env = { DB: mockD1(), ASSETS: mockAssets,
   BASE_URL: "https://sniplink.xyz", ADMIN_EMAIL: "admin@example.com",
-  ALLOW_DEV_RESET_LINK: "1" };
+  ALLOW_DEV_RESET_LINK: "1", ALLOW_DEV_VERIFICATION_CODE: "1" };
 
 let cookie = "";
 async function call(method, path, { body, headers = {}, cf, host } = {}) {
@@ -82,6 +91,16 @@ async function call(method, path, { body, headers = {}, cf, host } = {}) {
 
 let passed = 0;
 const ok = (name) => { passed++; console.log("  ✓", name); };
+async function registerVerified(name, email, password) {
+  const start = await call("POST", "/api/auth/register/start", { body: { name, email, password } });
+  assert.equal(start.status, 200);
+  assert.equal(start.json.verificationRequired, true);
+  assert.match(start.json.devCode, /^\d{6}$/);
+  const wrong = await call("POST", "/api/auth/register/verify",
+    { body: { email, code: start.json.devCode === "000000" ? "111111" : "000000" } });
+  assert.equal(wrong.status, 400);
+  return call("POST", "/api/auth/register/verify", { body: { email, code: start.json.devCode } });
+}
 
 try {
   // health + plans
@@ -116,8 +135,7 @@ try {
 
   // register free + premium gate
   cookie = "";
-  r = await call("POST", "/api/auth/register",
-    { body: { name: "Free User", email: "free@example.com", password: "password123" } });
+  r = await registerVerified("Free User", "free@example.com", "password123");
   assert.equal(r.status, 201); assert.equal(r.json.user.plan, "free");
   const freeId = r.json.user.id; ok("register free");
   r = await call("POST", "/api/links",
@@ -128,8 +146,7 @@ try {
 
   // admin register + grant premium
   cookie = "";
-  r = await call("POST", "/api/auth/register",
-    { body: { name: "Admin", email: "admin@example.com", password: "adminpass123" } });
+  r = await registerVerified("Admin", "admin@example.com", "adminpass123");
   assert.equal(r.json.user.role, "admin");
   assert.equal(r.json.user.plan, "premium"); ok("admin register");
   r = await call("GET", "/api/admin/overview");
@@ -244,8 +261,7 @@ try {
 
   // non-admin blocked from admin
   cookie = "";
-  await call("POST", "/api/auth/register",
-    { body: { name: "Other", email: "other@example.com", password: "password123" } });
+  await registerVerified("Other", "other@example.com", "password123");
   r = await call("GET", "/api/admin/users");
   assert.equal(r.status, 403); ok("non-admin blocked");
 
