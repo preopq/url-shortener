@@ -46,7 +46,7 @@ const FREE_LINK_LIMIT = Number(process.env.FREE_LINK_LIMIT) || 25; // per month
 
 const RESERVED = new Set(["index", "404", "links", "app", "styles", "api",
   "admin", "health", "login", "signup", "pricing", "dashboard", "favicon.ico",
-  "privacy", "terms"]);
+  "privacy", "terms", "blog"]);
 const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css",
   ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml",
   ".png": "image/png", ".webmanifest": "application/manifest+json" };
@@ -966,6 +966,30 @@ const server = http.createServer(async (req, res) => {
       if (!link || (link.ownerId !== user.id && user.role !== "admin"))
         return fail(res, 404, "Link not found.");
       return sendJson(res, 200, summarise(link, isPremium(user)));
+    }
+
+    // ----- blog (blog.sniplink.xyz and /blog) -----
+    if (method === "GET") {
+      const host = String(req.headers.host || "").toLowerCase();
+      const isBlogHost = host.startsWith("blog.");
+      let blogPath = null;
+      if (isBlogHost) blogPath = pathname === "/" ? "index" : pathname.slice(1);
+      else if (pathname === "/blog" || pathname === "/blog/") blogPath = "index";
+      else if (pathname.startsWith("/blog/")) blogPath = pathname.slice(6);
+      if (blogPath !== null) {
+        let file = null;
+        if (blogPath === "index") file = "blog/index.html";
+        else if (/^img\/[a-z0-9-]+\.png$/.test(blogPath)) file = "blog/" + blogPath;
+        else if (blogPath === "sitemap.xml" || blogPath === "robots.txt") file = "blog/" + blogPath;
+        else if (/^[a-z0-9-]+$/.test(blogPath)) file = "blog/" + blogPath + ".html";
+        if (file && fs.existsSync(path.join(ROOT, file))) {
+          const ext = path.extname(file);
+          res.writeHead(200, { "Content-Type": MIME[ext] || (ext === ".xml" ? "application/xml" : "text/plain"),
+            "X-Content-Type-Options": "nosniff" });
+          return res.end(fs.readFileSync(path.join(ROOT, file)));
+        }
+        if (isBlogHost) return fail(res, 404, "Article not found.");
+      }
     }
 
     // ----- static files -----
