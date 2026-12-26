@@ -8,7 +8,7 @@ rm -rf public
 mkdir -p public
 
 for f in index.html app.js styles.css consent.js privacy.html terms.html refund.html abuse.html \
-         logo.svg logo.png favicon-32.png og-image.png icon-192.png \
+         logo.svg logo.png favicon.ico favicon-32.png favicon-16.png og-image.png icon-192.png \
          apple-touch-icon.png site.webmanifest robots.txt sitemap.xml \
          links.json 404.html; do
   cp "$ROOT/$f" "public/$f"
