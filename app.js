@@ -378,7 +378,7 @@ async function viewPricing() {
   };
 
   app.innerHTML = `
-  <h1 class="page" style="text-align:center">Simple pricing</h1>
+  <h1 class="page" style="text-align:center">Simple pricing (USD)</h1>
   <p class="hint" style="text-align:center">Start free. Upgrade when you grow.
      All prices in USD, paid securely by card via Stripe.</p>
   <div class="billing-toggle" role="group" aria-label="Billing period">
@@ -1958,7 +1958,7 @@ function route() {
     params = new URLSearchParams(query || "");
     history.replaceState(null, "", path + (query ? "?" + query : ""));
   }
-  document.title = path === "/pricing" ? "Pricing — SnipLink"
+  document.title = path === "/pricing" ? "Pricing (USD) — SnipLink"
     : path === "/features" ? "Features — SnipLink"
     : "SnipLink — Free URL Shortener with Analytics, QR Codes & Geo Targeting";
   window.scrollTo(0, 0);
