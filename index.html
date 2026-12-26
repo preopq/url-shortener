@@ -388,7 +388,7 @@ document.addEventListener("click", (e) => {
   const a = e.target.closest && e.target.closest('a[href^="/"]');
   if (!a || a.target === "_blank") return;
   const path = a.getAttribute("href");
-  if (/^\/(pricing|features|login|signup|forgot|reset|dashboard|admin|checkout-success)(\?|$)/.test(path) || path === "/") {
+  if (/^\/(pricing|features|login|signup|forgot|reset|dashboard|tools|settings|admin|checkout-success)(\?|$)/.test(path) || path === "/") {
     e.preventDefault();
     navigate(path);
   }
@@ -484,6 +484,8 @@ function renderNav() {
   if (me) {
     el.innerHTML = `
       <a href="/dashboard">My links</a>
+      <a href="/tools">Create &amp; Tools</a>
+      <a href="/settings">Settings</a>
       ${me.role === "admin" ? '<a href="/admin">Admin</a>' : ""}
       ${planBadge(me.plan)}
       <a href="#" id="nav-logout">Log out (${esc(me.name.split(" ")[0])})</a>`;
@@ -1518,17 +1520,33 @@ async function viewDashboard() {
     <h1 class="page">My links</h1>
     ${planBadge(me.plan)}
   </div>
-  ${!pro ? `<div class="upsell"><strong>You're on the Free plan</strong> — 25 links a month,
-    basic click counts and standard QR codes. <strong>Pro</strong> adds custom aliases,
-    advanced analytics, QR customisation, UTM builder, CSV exports, password/expiry,
-    A/B rotation and link-in-bio. <strong>Business</strong> adds unlimited links, custom
-    domains, bulk, teams, geo &amp; device targeting, API and scheduling.
-    <a href="/pricing"><strong>See plans →</strong></a></div>`
-    : !biz ? `<div class="upsell"><strong>You're on Pro.</strong> Upgrade to
-    <strong>Business</strong> for unlimited links, custom domains, bulk shortening,
-    team accounts, geo &amp; device targeting, API access and link scheduling.
-    <a href="/pricing"><strong>Upgrade to Business →</strong></a></div>` : ""}
+  <p class="hint">Your shortened links. Create new ones in <a href="/tools">Create &amp; Tools</a>.</p>
+  <section class="card">
+    <div class="row-between"><h2>Your links</h2>
+      <span class="actions">
+        <input id="link-search" type="search" placeholder="Search links…" style="max-width:220px">
+        ${pro ? '<a class="button-like small" href="/api/export/links.csv" download>⬇ Export CSV</a>'
+              : '<a class="button-like small" href="/pricing">🔒 Export CSV · Pro</a>'}
+      </span></div>
+    <div id="links-area"><p class="hint">Loading…</p></div>
+  </section>`;
+  document.getElementById("link-search").addEventListener("input", loadMyLinks);
+  loadMyLinks();
+}
 
+// Create & Tools: link creation, bulk, UTM builder, link-in-bio.
+async function viewTools() {
+  if (!me) { if (hasLoggedInHint() || getSessionToken()) { app.innerHTML = "<p class=\"hint\">Loading tools…</p>"; return; } navigate("/login"); return; }
+  const pro = hasPro(), biz = hasBusiness();
+  const lockPro = pro ? "" : "disabled";
+  const lockBiz = biz ? "" : "disabled";
+  const proTag = pro ? "" : tierBadge("pro");
+  const bizTag = biz ? "" : tierBadge("business");
+  app.innerHTML = `
+  <div class="row-between">
+    <h1 class="page">Create &amp; Tools</h1>
+    ${planBadge(me.plan)}
+  </div>
   <section class="card">
     <h2>Create a short link</h2>
     <form id="create-form">
@@ -1578,7 +1596,7 @@ async function viewDashboard() {
       </fieldset>
       <fieldset class="geo-box ${biz ? "" : "locked"}">
         <legend>🌐 Custom domain ${bizTag}</legend>
-        <label>Custom domain <span class="optional">(verified domains only — manage below)</span></label>
+        <label>Custom domain <span class="optional">(verified domains only — manage in <a href="/settings">Settings</a>)</span></label>
         <input id="c-domain" ${lockBiz} placeholder="go.yourbrand.com">
       </fieldset>
       <div id="create-msg"></div>
@@ -1590,16 +1608,6 @@ async function viewDashboard() {
     <div id="bulk-msg"></div>
     <button id="bulk-btn" style="margin-top:10px">Shorten all</button>`
       : lockNote("business", "Bulk shortening")}
-  </section>
-
-  <section class="card">
-    <div class="row-between"><h2>Your links</h2>
-      <span class="actions">
-        <input id="link-search" type="search" placeholder="Search links…" style="max-width:220px">
-        ${pro ? '<a class="button-like small" href="/api/export/links.csv" download>⬇ Export CSV</a>'
-              : '<a class="button-like small" href="/pricing">🔒 Export CSV · Pro</a>'}
-      </span></div>
-    <div id="links-area"><p class="hint">Loading…</p></div>
   </section>
 
   <section class="card">
@@ -1628,25 +1636,6 @@ async function viewDashboard() {
   </section>
 
   <section class="card">
-    <h2>👥 Team ${bizTag}</h2>
-    <div id="team-area"><p class="hint">Loading…</p></div>
-  </section>
-
-  <section class="card">
-    <h2>🌐 Custom domains ${bizTag}</h2>
-    ${biz ? `<p class="hint">Use your own domain (e.g. go.yourbrand.com) for branded short links.
-      Add the domain, publish the TXT record we give you to prove ownership, verify,
-      then point the domain at SnipLink with a CNAME to sniplink.xyz. Final activation
-      on Cloudflare (custom hostname) may also be required before links resolve on it.</p>
-    <div id="domains-area"><p class="hint">Loading…</p></div>
-    <form id="domain-form"><label>Domain</label>
-      <input id="domain-input" placeholder="go.yourbrand.com" required>
-      <div id="domain-msg"></div>
-      <button class="primary" style="margin-top:12px">Add domain</button></form>`
-      : lockNote("business", "Custom domains")}
-  </section>
-
-  <section class="card">
     <h2>🔗 Link-in-bio page ${proTag}</h2>
     ${pro ? `<p class="hint">Publish your chosen links at sniplink.xyz/bio/yourname.</p>
     <form id="bio-form">
@@ -1658,22 +1647,6 @@ async function viewDashboard() {
       <div id="bio-msg"></div>
       <button class="primary" style="margin-top:12px">Save bio page</button>
     </form>` : lockNote("pro", "The link-in-bio page")}
-  </section>
-
-  <section class="card">
-    <h2>🛡️ Account security</h2>
-    <div id="security-area"><p class="hint">Loading…</p></div>
-  </section>
-
-  <section class="card">
-    <h2>🔑 API access ${bizTag}</h2>
-    ${biz ? `<p class="hint">Create links from your own tools:
-      <code>POST /api/links</code> with header <code>x-api-key: YOUR_KEY</code></p>
-    <div id="api-keys"></div>
-    <div class="actions" style="margin-top:12px">
-      <button id="new-key">Generate API key</button>
-    </div>
-    <div id="key-msg"></div>` : lockNote("business", "API access")}
   </section>`;
 
   document.getElementById("add-geo")?.addEventListener("click", () =>
@@ -1722,7 +1695,7 @@ async function viewDashboard() {
       e.target.reset();
       const geoBox = document.getElementById("geo-rules");
       if (geoBox) geoBox.innerHTML = "";
-      loadMyLinks();
+      msg.innerHTML += `<p class="hint"><a href="/dashboard">View in My links →</a></p>`;
     } catch (err) { msg.innerHTML = errorBox(err.message); }
   });
 
@@ -1736,7 +1709,7 @@ async function viewDashboard() {
         `<div>${shortLinkHtml(l.shortUrl)}
          <span class="hint">→ ${esc(l.url)}</span></div>`).join("")}
         ${(data.errors || []).map((e) => `<div class="error">${esc(e.url)}: ${esc(e.error)}</div>`).join("")}</div>`;
-      loadMyLinks();
+      msg.innerHTML += `<p class="hint"><a href="/dashboard">View in My links →</a></p>`;
     } catch (err) { msg.innerHTML = errorBox(err.message); }
   });
 
@@ -1768,12 +1741,59 @@ async function viewDashboard() {
     } catch (err) { msg.innerHTML = errorBox(err.message); }
   });
 
-  document.getElementById("link-search").addEventListener("input", loadMyLinks);
-  loadMyLinks();
+  if (pro) loadBio();
+}
+
+// Settings: team, custom domains, account security, API access.
+async function viewSettings() {
+  if (!me) { if (hasLoggedInHint() || getSessionToken()) { app.innerHTML = "<p class=\"hint\">Loading settings…</p>"; return; } navigate("/login"); return; }
+  const pro = hasPro(), biz = hasBusiness();
+  const lockPro = pro ? "" : "disabled";
+  const lockBiz = biz ? "" : "disabled";
+  const proTag = pro ? "" : tierBadge("pro");
+  const bizTag = biz ? "" : tierBadge("business");
+  app.innerHTML = `
+  <div class="row-between">
+    <h1 class="page">Settings</h1>
+    ${planBadge(me.plan)}
+  </div>
+  <section class="card">
+    <h2>👥 Team ${bizTag}</h2>
+    <div id="team-area"><p class="hint">Loading…</p></div>
+  </section>
+
+  <section class="card">
+    <h2>🌐 Custom domains ${bizTag}</h2>
+    ${biz ? `<p class="hint">Use your own domain (e.g. go.yourbrand.com) for branded short links.
+      Add the domain, publish the TXT record we give you to prove ownership, verify,
+      then point the domain at SnipLink with a CNAME to sniplink.xyz. Final activation
+      on Cloudflare (custom hostname) may also be required before links resolve on it.</p>
+    <div id="domains-area"><p class="hint">Loading…</p></div>
+    <form id="domain-form"><label>Domain</label>
+      <input id="domain-input" placeholder="go.yourbrand.com" required>
+      <div id="domain-msg"></div>
+      <button class="primary" style="margin-top:12px">Add domain</button></form>`
+      : lockNote("business", "Custom domains")}
+  </section>
+
+  <section class="card">
+    <h2>🛡️ Account security</h2>
+    <div id="security-area"><p class="hint">Loading…</p></div>
+  </section>
+
+  <section class="card">
+    <h2>🔑 API access ${bizTag}</h2>
+    ${biz ? `<p class="hint">Create links from your own tools:
+      <code>POST /api/links</code> with header <code>x-api-key: YOUR_KEY</code></p>
+    <div id="api-keys"></div>
+    <div class="actions" style="margin-top:12px">
+      <button id="new-key">Generate API key</button>
+    </div>
+    <div id="key-msg"></div>` : lockNote("business", "API access")}
+  </section>`;
   loadSecurity();
   loadTeam();
   if (biz) { loadApiKeys(); loadDomains(); }
-  if (pro) loadBio();
 }
 
 // ---------- account security: 2FA + sign-in alerts ----------
@@ -2547,6 +2567,10 @@ function route() {
   }
   document.title = path === "/pricing" ? "Pricing — SnipLink"
     : path === "/features" ? "Features — SnipLink"
+    : path === "/dashboard" ? "My links — SnipLink"
+    : path === "/tools" ? "Create & Tools — SnipLink"
+    : path === "/settings" ? "Settings — SnipLink"
+    : path === "/admin" ? "Admin — SnipLink"
     : "SnipLink — Free URL Shortener with Analytics, QR Codes & Geo Targeting";
   window.scrollTo(0, 0);
   if (path === "/" || path === "") return viewHome();
@@ -2557,6 +2581,8 @@ function route() {
   if (path === "/forgot") return viewForgot();
   if (path === "/reset") return viewReset(params);
   if (path === "/dashboard") return viewDashboard();
+  if (path === "/tools") return viewTools();
+  if (path === "/settings") return viewSettings();
   if (path === "/admin") return viewAdmin();
   if (path === "/checkout-success") return viewCheckoutSuccess(params);
   return viewHome();
@@ -2628,7 +2654,7 @@ async function consumeGoogleSessionFragment() {
     document.documentElement.classList.remove("booting");
     const before = me && me.id;
     await loadMe();
-    if ((me && me.id) !== before || ["/admin","/dashboard","/login"].includes(location.pathname)) route();
+    if ((me && me.id) !== before || ["/admin","/dashboard","/tools","/settings","/login"].includes(location.pathname)) route();
   } finally { document.documentElement.classList.remove("booting"); }
 })();
 
