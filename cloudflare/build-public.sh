@@ -7,7 +7,7 @@ ROOT=".."
 rm -rf public
 mkdir -p public
 
-for f in index.html app.js styles.css consent.js privacy.html terms.html \
+for f in index.html app.js styles.css consent.js privacy.html terms.html refund.html abuse.html \
          logo.svg logo.png favicon-32.png og-image.png icon-192.png \
          apple-touch-icon.png site.webmanifest robots.txt sitemap.xml \
          links.json 404.html; do

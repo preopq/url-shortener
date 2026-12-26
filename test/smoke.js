@@ -9,6 +9,7 @@ process.env.DB_FILE = path.join(
 process.env.ADMIN_EMAIL = "admin@example.com";
 process.env.ALLOW_DEV_RESET_LINK = "1";
 process.env.ALLOW_DEV_VERIFICATION_CODE = "1";
+process.env.DISABLE_EXTERNAL_SAFETY_CHECKS = "1";
 const server = require("../server.js");
 
 let cookie = "";
@@ -103,7 +104,7 @@ async function registerVerified(base, name, email, password) {
       { email: "free@example.com" });
     assert.equal(forgot.status, 200);
     assert.ok(forgot.json.devResetUrl, "dev reset link expected");
-    const token = new URL(forgot.json.devResetUrl).hash.split("token=")[1];
+    const token = new URL(forgot.json.devResetUrl).searchParams.get("token");
     const reset = await call(base, "POST", "/api/auth/reset",
       { token, password: "newpassword456" });
     assert.equal(reset.status, 200);
@@ -238,6 +239,28 @@ async function registerVerified(base, name, email, password) {
     await registerVerified(base, "Other", "other@example.com", "password123");
     const forbidden = await call(base, "GET", "/api/admin/users");
     assert.equal(forbidden.status, 403);
+
+
+    // real paths + trust pages + safety + abuse (new upgrade)
+    for (const [path, needle] of [["/pricing", /SnipLink/], ["/features", /SnipLink/],
+        ["/refund", /Refund Policy/], ["/report-abuse", /Report abuse/],
+        ["/privacy", /support@sniplink\.xyz/], ["/terms", /support@sniplink\.xyz/]]) {
+      const page = await call(base, "GET", path);
+      assert.equal(page.status, 200, path);
+      assert.match(page.text, needle, path);
+    }
+    assert.match(home.text, /25 links a month/);
+    assert.match(home.text, /Premium adds/);
+    const badDest = await call(base, "POST", "/api/guest/shorten",
+      { url: "http://192.168.1.1/router" });
+    assert.equal(badDest.status, 400);
+    const loop = await call(base, "POST", "/api/guest/shorten",
+      { url: "https://tinyurl.com/abc" });
+    assert.equal(loop.status, 400);
+    const report = await call(base, "POST", "/api/report-abuse",
+      { url: "https://sniplink.xyz/bad", reason: "malware", details: "test" });
+    assert.equal(report.status, 201);
+    assert.ok(report.json.id);
 
     console.log("All smoke tests passed ✓");
   } finally {

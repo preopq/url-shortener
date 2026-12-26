@@ -10,6 +10,21 @@ let plans = null;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+function navigate(path) {
+  history.pushState(null, "", path);
+  route();
+}
+document.addEventListener("click", (e) => {
+  const a = e.target.closest && e.target.closest('a[href^="/"]');
+  if (!a || a.target === "_blank") return;
+  const path = a.getAttribute("href");
+  if (/^\/(pricing|features|login|signup|forgot|reset|dashboard|admin|checkout-success)(\?|$)/.test(path) || path === "/") {
+    e.preventDefault();
+    navigate(path);
+  }
+});
+window.addEventListener("popstate", () => route());
+
 async function api(path, options = {}) {
   const res = await fetch(path, {
     headers: { "Content-Type": "application/json" },
@@ -35,18 +50,18 @@ function renderNav() {
   const el = document.getElementById("nav-auth");
   if (me) {
     el.innerHTML = `
-      <a href="#/dashboard">My links</a>
-      ${me.role === "admin" ? '<a href="#/admin">Admin</a>' : ""}
+      <a href="/dashboard">My links</a>
+      ${me.role === "admin" ? '<a href="/admin">Admin</a>' : ""}
       <span class="badge ${isPremium() ? "premium" : "free"}">${isPremium() ? "⭐ Premium" : "Free"}</span>
       <a href="#" id="nav-logout">Log out (${esc(me.name.split(" ")[0])})</a>`;
     document.getElementById("nav-logout").addEventListener("click", async (e) => {
       e.preventDefault();
       await api("/api/auth/logout", { method: "POST" }).catch(() => {});
-      me = null; renderNav(); location.hash = "#/";
+      me = null; renderNav(); navigate("/");
     });
   } else {
-    el.innerHTML = `<a href="#/login">Log in</a>
-      <a class="button-like primary" href="#/signup">Sign up free</a>`;
+    el.innerHTML = `<a href="/login">Log in</a>
+      <a class="button-like primary" href="/signup">Sign up free</a>`;
   }
 }
 
@@ -92,8 +107,9 @@ function viewHome() {
   app.innerHTML = `
   <section class="hero">
     <h1>Create short, memorable links<br>in seconds</h1>
-    <p>SnipLink turns long URLs into clean short links with geo redirects,
-       click analytics, QR codes and password protection — free to start.</p>
+    <p>Shorten free — no account needed. Free accounts get 25 links a month with
+       basic click counts. Premium adds geo &amp; device redirects, full analytics,
+       QR codes, custom domains and password protection.</p>
   </section>
 
   <section class="card" aria-label="URL shortener">
@@ -110,7 +126,7 @@ function viewHome() {
       <p style="margin-top:16px"><button class="primary big" type="submit" style="width:100%">Shorten URL</button></p>
       <p class="hint">${me
         ? "This link will be saved to your account."
-        : 'No account needed. <a href="#/signup">Create a free account</a> to keep your links, see click counts and unlock Premium features.'}</p>
+        : 'No account needed. <a href="/signup">Create a free account</a> to keep your links, see click counts and unlock Premium features.'}</p>
       <div id="guest-result"></div>
     </form>
     <div id="recent-links" style="margin-top:14px"></div>
@@ -139,12 +155,12 @@ function viewHome() {
     <h2 style="text-align:center;margin-top:34px">Everything a link can do</h2>
     <div class="grid">
     ${[
-      ["🌍", "Geo redirects", "One link, different destination per country, region or city. Nigeria sees the Naira page, Ghana sees the Cedi page."],
-      ["📊", "Click analytics", "Country, city, referrer, UTM campaign, device and browser for every click — know which ad actually worked."],
-      ["✏️", "Custom aliases", "sniplink.xyz/promo instead of random characters. Memorable, trustworthy, clickable."],
-      ["🔒", "Password & expiry", "Lock sensitive links behind a password, set expiry dates and click limits for campaigns."],
-      ["📱", "QR codes", "Turn any short link into a printable QR code for flyers, packaging and events."],
-      ["⚡", "Bulk & API", "Shorten 100 links at once, or automate everything with API keys from your own tools."],
+      ["🌍", "Geo redirects ⭐ Premium", "One link, different destination per country, region or city. Nigeria sees the Naira page, Ghana sees the Cedi page."],
+      ["📊", "Full click analytics ⭐ Premium", "Country, city, referrer, UTM campaign, device and browser for every click — know which ad actually worked."],
+      ["✏️", "Custom aliases & domains ⭐ Premium", "sniplink.xyz/promo instead of random characters. Memorable, trustworthy, clickable."],
+      ["🔒", "Password & expiry ⭐ Premium", "Lock sensitive links behind a password, set expiry dates and click limits for campaigns."],
+      ["📱", "QR codes & device redirects ⭐ Premium", "Turn any short link into a printable QR code for flyers, packaging and events."],
+      ["⚡", "Bulk, API, A/B & bio ⭐ Premium", "Shorten 100 links at once, automate with API keys, split-test destinations and publish a link-in-bio page."],
     ].map(([icon, title, text]) => `
       <div class="feature"><div class="icon">${icon}</div><h3>${title}</h3><p>${text}</p></div>`).join("")}
     </div>
@@ -189,8 +205,8 @@ function viewHome() {
   <section class="card" style="text-align:center">
     <h2>Start free. Upgrade when you grow.</h2>
     <p class="hint">Join creators and businesses shortening smarter with SnipLink.</p>
-    <p><a class="button-like gold big" href="#/signup">Create free account</a>
-       <a class="button-like big" href="#/pricing">See plans &amp; pricing</a></p>
+    <p><a class="button-like gold big" href="/signup">Create free account</a>
+       <a class="button-like big" href="/pricing">See plans &amp; pricing</a></p>
   </section>`;
 
   const useText = {
@@ -215,7 +231,7 @@ function viewHome() {
     const alias = document.getElementById("guest-alias").value.trim().toLowerCase();
     if (alias && !isPremium()) {
       out.innerHTML = `<div class="upsell">⭐ Custom aliases are a Premium feature.
-        <a href="#/pricing">Upgrade to claim sniplink.xyz/${esc(alias)}</a> — or clear the alias to shorten free.</div>`;
+        <a href="/pricing">Upgrade to claim sniplink.xyz/${esc(alias)}</a> — or clear the alias to shorten free.</div>`;
       return;
     }
     out.innerHTML = "<p class='hint'>Shortening…</p>";
@@ -231,8 +247,8 @@ function viewHome() {
         <div class="actions" style="margin-top:10px">
           <button type="button" id="copy-btn">Copy</button>
           <button type="button" id="share-btn">Share</button>
-          ${me ? '<a class="button-like" href="#/dashboard">Manage in dashboard</a>'
-               : '<a class="button-like" href="#/signup">Save links with a free account</a>'}
+          ${me ? '<a class="button-like" href="/dashboard">Manage in dashboard</a>'
+               : '<a class="button-like" href="/signup">Save links with a free account</a>'}
         </div></div>`;
       saveRecent(link, url);
       document.getElementById("copy-btn").addEventListener("click", (ev) => {
@@ -255,6 +271,14 @@ function viewHome() {
       } else out.innerHTML = errorBox(err.message);
     }
   });
+}
+
+
+function viewFeatures() {
+  document.title = "Features — SnipLink";
+  viewHome();
+  setTimeout(() => document.getElementById("features")
+    ?.scrollIntoView({ behavior: "smooth" }), 50);
 }
 
 // ---------- pricing ----------
@@ -289,7 +313,7 @@ async function viewPricing() {
       </ul>
       ${me && !isPremium()
         ? '<button disabled>Your current plan</button>'
-        : '<a class="button-like" href="#/signup">Create free account</a>'}
+        : '<a class="button-like" href="/signup">Create free account</a>'}
     </div>
     <div class="plan featured">
       <h2>⭐ Premium</h2>
@@ -306,6 +330,11 @@ async function viewPricing() {
         <li>Bulk shortening (100 at once)</li>
         <li>API access</li>
         <li>Titles, tags & link editing</li>
+        <li>Device redirects & open-in-browser</li>
+        <li>Custom domains</li>
+        <li>A/B link rotation</li>
+        <li>Link-in-bio page</li>
+        <li>Broken-link email alerts</li>
       </ul>
       <div id="checkout-area">
         ${isPremium()
@@ -322,7 +351,7 @@ async function viewPricing() {
               <button class="gold" id="pay-paystack">Pay in Naira</button>
             </div>
             <div id="pay-error"></div>`
-          : '<a class="button-like gold" href="#/signup">Sign up & upgrade</a>'}
+          : '<a class="button-like gold" href="/signup">Sign up & upgrade</a>'}
       </div>
     </div>
   </section>`;
@@ -374,7 +403,7 @@ function viewSignup() {
         <a href="#" id="change-email">Use a different email</a></p>
     </form>
     <p class="hint" style="text-align:center;margin-top:16px">
-      Already have an account? <a href="#/login">Log in</a></p>
+      Already have an account? <a href="/login">Log in</a></p>
   </section>`;
   googleButton().then((h) => { const el = document.getElementById("google-slot"); if (el) el.innerHTML = h; });
   let pendingEmail = "";
@@ -406,7 +435,7 @@ function viewSignup() {
     try {
       const { user } = await api("/api/auth/register/verify", { method: "POST", body: {
         email: pendingEmail, code: document.getElementById("code").value.trim() } });
-      me = user; renderNav(); location.hash = "#/dashboard";
+      me = user; renderNav(); navigate("/dashboard");
     } catch (err) {
       document.getElementById("verify-error").innerHTML = errorBox(err.message);
       btn.disabled = false; btn.textContent = "Verify & create account";
@@ -444,8 +473,8 @@ function viewLogin() {
       <button class="primary" style="width:100%;margin-top:20px;padding:14px">Log in</button>
     </form>
     <p class="hint" style="text-align:center;margin-top:16px">
-      <a href="#/forgot">Forgot your password?</a> ·
-      New here? <a href="#/signup">Sign up free</a></p>
+      <a href="/forgot">Forgot your password?</a> ·
+      New here? <a href="/signup">Sign up free</a></p>
   </section>`;
   googleButton().then((h) => { const el = document.getElementById("google-slot"); if (el) el.innerHTML = h; });
   document.getElementById("login-form").addEventListener("submit", async (e) => {
@@ -455,7 +484,7 @@ function viewLogin() {
         email: document.getElementById("email").value,
         password: document.getElementById("password").value } });
       me = user; renderNav();
-      location.hash = user.role === "admin" ? "#/admin" : "#/dashboard";
+      navigate(user.role === "admin" ? "/admin" : "/dashboard");
     } catch (err) {
       document.getElementById("form-error").innerHTML = errorBox(err.message);
     }
@@ -472,7 +501,7 @@ function viewForgot() {
       <button class="primary" style="width:100%;margin-top:20px;padding:14px">Send reset link</button>
     </form>
     <p class="hint" style="text-align:center;margin-top:16px">
-      Remembered it? <a href="#/login">Log in</a></p>
+      Remembered it? <a href="/login">Log in</a></p>
   </section>`;
   document.getElementById("forgot-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -503,7 +532,7 @@ function viewReset(params) {
     try {
       await api("/api/auth/reset", { method: "POST", body: { token,
         password: document.getElementById("password").value } });
-      msg.innerHTML = `<p class="success">Password reset. <a href="#/login">Log in</a></p>`;
+      msg.innerHTML = `<p class="success">Password reset. <a href="/login">Log in</a></p>`;
     } catch (err) { msg.innerHTML = errorBox(err.message); }
   });
 }
@@ -521,11 +550,11 @@ async function viewCheckoutSuccess(params) {
       <p class="hint">${data.paid
         ? "All premium features are unlocked: geo redirects, full analytics, QR codes, passwords, bulk shortening and API access."
         : "If you just paid, give it a few seconds and refresh — or check your dashboard."}</p>
-      <p><a class="button-like primary" href="#/dashboard">Go to my dashboard</a></p>
+      <p><a class="button-like primary" href="/dashboard">Go to my dashboard</a></p>
     </section>`;
   } catch (err) {
     app.innerHTML = `<section class="card narrow">${errorBox(err.message)}
-      <p><a href="#/dashboard">Go to dashboard</a></p></section>`;
+      <p><a href="/dashboard">Go to dashboard</a></p></section>`;
   }
 }
 
@@ -739,7 +768,7 @@ function renderAdvancedStats(s) {
 }
 
 async function viewDashboard() {
-  if (!me) { location.hash = "#/login"; return; }
+  if (!me) { navigate("/login"); return; }
   const premium = isPremium();
   const lock = premium ? "" : "disabled";
   app.innerHTML = `
@@ -749,7 +778,7 @@ async function viewDashboard() {
   </div>
   ${premium ? "" : `<div class="upsell"><strong>You're on the Free plan.</strong>
     Custom aliases, geo redirects, full analytics, QR codes, passwords, bulk shortening
-    and API access are Premium. <a href="#/pricing"><strong>Upgrade →</strong></a></div>`}
+    and API access are Premium. <a href="/pricing"><strong>Upgrade →</strong></a></div>`}
 
   <section class="card">
     <h2>Create a short link</h2>
@@ -775,6 +804,21 @@ async function viewDashboard() {
         <div id="geo-rules"></div>
         <button type="button" id="add-geo" ${lock}>+ Add geo rule</button>
       </fieldset>
+      <fieldset class="geo-box ${premium ? "" : "locked"}">
+        <legend>📱 Device redirects ${premium ? "" : '<span class="badge premium">Premium</span>'}</legend>
+        <label>Android destination</label><input id="c-android" ${lock} type="url" placeholder="https://play.google.com/…">
+        <label>iPhone / iOS destination</label><input id="c-ios" ${lock} type="url" placeholder="https://apps.apple.com/…">
+        <label>Desktop destination</label><input id="c-desktop" ${lock} type="url" placeholder="https://example.com/desktop">
+        <label style="display:flex;gap:8px;align-items:center;margin-top:10px">
+          <input id="c-inapp" type="checkbox" style="width:auto"> Show “open in Chrome/Safari” page inside in-app browsers (Instagram, TikTok…)</label>
+      </fieldset>
+      <fieldset class="geo-box ${premium ? "" : "locked"}">
+        <legend>🔀 A/B rotation & custom domain ${premium ? "" : '<span class="badge premium">Premium</span>'}</legend>
+        <label>Variant B destination</label><input id="c-ab-url" ${lock} type="url" placeholder="https://example.com/variant-b">
+        <label>% of clicks to variant B</label><input id="c-ab-weight" ${lock} type="number" min="0" max="100" value="50">
+        <label>Custom domain <span class="optional">(verified domains only — manage below)</span></label>
+        <input id="c-domain" ${lock} placeholder="go.yourbrand.com">
+      </fieldset>
       <div id="create-msg"></div>
       <button class="primary" style="margin-top:18px;padding:13px 26px">Shorten link</button>
     </form>
@@ -792,6 +836,31 @@ async function viewDashboard() {
   </section>
 
   ${premium ? `<section class="card">
+    <h2>🌐 Custom domains</h2>
+    <p class="hint">Use your own domain (e.g. go.yourbrand.com) for branded short links.
+      Add the domain, publish the TXT record we give you to prove ownership, verify,
+      then point the domain at SnipLink with a CNAME to sniplink.xyz. Final activation
+      on Cloudflare (custom hostname) may also be required before links resolve on it.</p>
+    <div id="domains-area"><p class="hint">Loading…</p></div>
+    <form id="domain-form"><label>Domain</label>
+      <input id="domain-input" placeholder="go.yourbrand.com" required>
+      <div id="domain-msg"></div>
+      <button class="primary" style="margin-top:12px">Add domain</button></form>
+  </section>
+  <section class="card">
+    <h2>🔗 Link-in-bio page</h2>
+    <p class="hint">Publish your chosen links at sniplink.xyz/bio/yourname.</p>
+    <form id="bio-form">
+      <label>Username</label><input id="bio-username" placeholder="yourname" required>
+      <label>Page title</label><input id="bio-title" placeholder="Your name / brand">
+      <label>Bio text</label><input id="bio-text" placeholder="What you do, in one line">
+      <label>Link aliases to show <span class="optional">(comma-separated, in order)</span></label>
+      <input id="bio-links" placeholder="promo, shop, whatsapp">
+      <div id="bio-msg"></div>
+      <button class="primary" style="margin-top:12px">Save bio page</button>
+    </form>
+  </section>
+  <section class="card">
     <h2>🔑 API access</h2>
     <p class="hint">Create links from your own tools:
       <code>POST /api/links</code> with header <code>x-api-key: YOUR_KEY</code></p>
@@ -822,7 +891,20 @@ async function viewDashboard() {
       if (limit) body.clickLimit = Number(limit);
       const geo = collectGeoRules();
       if (geo.length) body.geoRedirects = geo;
+      const device = {};
+      if (document.getElementById("c-android").value) device.android = document.getElementById("c-android").value;
+      if (document.getElementById("c-ios").value) device.ios = document.getElementById("c-ios").value;
+      if (document.getElementById("c-desktop").value) device.desktop = document.getElementById("c-desktop").value;
+      if (Object.keys(device).length) body.deviceRedirects = device;
+      if (document.getElementById("c-ab-url").value) {
+        body.abVariantUrl = document.getElementById("c-ab-url").value;
+        body.abWeight = Number(document.getElementById("c-ab-weight").value || 50);
+      }
+      if (document.getElementById("c-domain").value.trim())
+        body.customDomain = document.getElementById("c-domain").value.trim();
+      body.openInBrowser = document.getElementById("c-inapp").checked;
     }
+    if (!premium) body.openInBrowser = document.getElementById("c-inapp")?.checked || false;
     try {
       const { link } = await api("/api/links", { method: "POST", body });
       msg.innerHTML = `<div class="result">Created:
@@ -849,7 +931,7 @@ async function viewDashboard() {
 
   document.getElementById("link-search").addEventListener("input", loadMyLinks);
   loadMyLinks();
-  if (premium) loadApiKeys();
+  if (premium) { loadApiKeys(); loadDomains(); loadBio(); }
 }
 
 async function loadMyLinks() {
@@ -930,7 +1012,7 @@ async function toggleStats(alias) {
         </div>
         <div class="upsell">⭐ <strong>Premium analytics</strong> shows country, city,
           referrer, UTM campaign, device and daily trends.
-          <a href="#/pricing"><strong>Upgrade →</strong></a></div>`;
+          <a href="/pricing"><strong>Upgrade →</strong></a></div>`;
       return;
     }
     row.firstElementChild.innerHTML = renderAdvancedStats(s);
@@ -961,6 +1043,22 @@ function toggleEdit(alias, links) {
       <input name="expiresAt" type="date" value="${link.expiresAt ? new Date(link.expiresAt).toISOString().slice(0, 10) : ""}">
       <label>Click limit <span class="optional">(optional)</span></label>
       <input name="clickLimit" type="number" min="1" value="${link.clickLimit || ""}">
+      <label>Android destination</label>
+      <input name="android" value="${esc(link.deviceRedirects?.android || "")}">
+      <label>iPhone / iOS destination</label>
+      <input name="ios" value="${esc(link.deviceRedirects?.ios || "")}">
+      <label>Desktop destination</label>
+      <input name="desktop" value="${esc(link.deviceRedirects?.desktop || "")}">
+      <label>A/B variant B destination</label>
+      <input name="abVariantUrl" value="${esc(link.abVariantUrl || "")}">
+      <label>% of clicks to variant B</label>
+      <input name="abWeight" type="number" min="0" max="100" value="${link.abWeight ?? 50}">
+      <label>Custom domain <span class="optional">(verified, blank for sniplink.xyz)</span></label>
+      <input name="customDomain" value="${esc(link.customDomain || "")}">
+      <label style="display:flex;gap:8px;align-items:center">
+        <input name="openInBrowser" type="checkbox" style="width:auto" ${link.openInBrowser ? "checked" : ""}>
+        Show “open in Chrome/Safari” page in in-app browsers</label>
+      ${link.health ? `<p class="hint">Destination health: <strong>${esc(link.health.status)}</strong>${link.health.httpStatus ? ` (HTTP ${link.health.httpStatus})` : ""}, checked ${new Date(link.health.checkedAt).toLocaleString()}</p>` : ""}
       <div id="edit-msg-${alias}"></div>
       <button class="primary" style="margin-top:14px">Save changes</button>
     </form>`;
@@ -971,8 +1069,16 @@ function toggleEdit(alias, links) {
   document.getElementById(`edit-${alias}`).addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
+    const device = {};
+    for (const k of ["android", "ios", "desktop"])
+      if (fd.get(k)) device[k] = fd.get(k);
     const body = { url: fd.get("url"), title: fd.get("title"),
       geoRedirects: collectGeoRules(geoBox),
+      deviceRedirects: device,
+      abVariantUrl: fd.get("abVariantUrl") || null,
+      abWeight: Number(fd.get("abWeight") || 50),
+      customDomain: fd.get("customDomain") || null,
+      openInBrowser: !!fd.get("openInBrowser"),
       expiresAt: fd.get("expiresAt") || null,
       clickLimit: fd.get("clickLimit") ? Number(fd.get("clickLimit")) : null };
     const pw = fd.get("password");
@@ -987,6 +1093,72 @@ function toggleEdit(alias, links) {
   });
 }
 
+
+async function loadDomains() {
+  const area = document.getElementById("domains-area");
+  if (!area) return;
+  try {
+    const { domains } = await api("/api/domains");
+    area.innerHTML = domains.length ? domains.map((d) => `
+      <div class="row-between" style="padding:8px 0;border-bottom:1px solid var(--line)">
+        <span><strong>${esc(d.domain)}</strong>
+        ${d.verified ? '<span class="badge premium">Verified ✓</span>' : '<span class="badge free">Pending TXT</span>'}
+        ${d.verified ? "" : `<span class="hint" style="display:block">TXT <code>_sniplink.${esc(d.domain)}</code> = <code>sniplink-verify=${esc(d.token)}</code></span>`}
+        </span>
+        <span class="actions">
+          ${d.verified ? "" : `<button class="small" data-verify-domain="${esc(d.domain)}">Verify</button>`}
+          <button class="small danger" data-delete-domain="${esc(d.domain)}">Remove</button>
+        </span></div>`).join("")
+      : "<p class='hint'>No custom domains yet.</p>";
+    area.querySelectorAll("[data-verify-domain]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        const r = await api(`/api/domains/${b.dataset.verifyDomain}/verify`, { method: "POST" });
+        alert(r.message); loadDomains();
+      }));
+    area.querySelectorAll("[data-delete-domain]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        if (!confirm(`Remove ${b.dataset.deleteDomain}?`)) return;
+        await api(`/api/domains/${b.dataset.deleteDomain}`, { method: "DELETE" });
+        loadDomains();
+      }));
+  } catch (err) { area.innerHTML = errorBox(err.message); }
+  document.getElementById("domain-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("domain-msg");
+    try {
+      const r = await api("/api/domains", { method: "POST",
+        body: { domain: document.getElementById("domain-input").value } });
+      msg.innerHTML = `<div class="result">Add TXT record <code>${esc(r.instructions.txt.name)}</code>
+        = <code>${esc(r.instructions.txt.value)}</code>, then click Verify.
+        Also add CNAME <code>${esc(r.instructions.cname.name)}</code> → <code>sniplink.xyz</code>.</div>`;
+      loadDomains();
+    } catch (err) { msg.innerHTML = errorBox(err.message); }
+  });
+}
+async function loadBio() {
+  try {
+    const b = await api("/api/bio");
+    if (b.username) document.getElementById("bio-username").value = b.username;
+    if (b.bioTitle) document.getElementById("bio-title").value = b.bioTitle;
+    if (b.bioText) document.getElementById("bio-text").value = b.bioText;
+    if (b.bioLinks?.length) document.getElementById("bio-links").value = b.bioLinks.join(", ");
+    if (b.bioUrl) document.getElementById("bio-msg").innerHTML =
+      `<p class="hint">Your page: <a href="${esc(b.bioUrl)}" target="_blank" rel="noopener">${esc(b.bioUrl)}</a></p>`;
+  } catch {}
+  document.getElementById("bio-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("bio-msg");
+    try {
+      const r = await api("/api/bio", { method: "POST", body: {
+        username: document.getElementById("bio-username").value,
+        bioTitle: document.getElementById("bio-title").value,
+        bioText: document.getElementById("bio-text").value,
+        bioLinks: document.getElementById("bio-links").value.split(",").map((s) => s.trim()).filter(Boolean),
+      } });
+      msg.innerHTML = `<p class="success">Saved ✓ <a href="${esc(r.bioUrl)}" target="_blank" rel="noopener">${esc(r.bioUrl)}</a></p>`;
+    } catch (err) { msg.innerHTML = errorBox(err.message); }
+  });
+}
 async function loadApiKeys() {
   const area = document.getElementById("api-keys");
   if (!area) return;
@@ -1015,7 +1187,7 @@ async function loadApiKeys() {
 
 // ---------- admin ----------
 async function viewAdmin() {
-  if (!me) { location.hash = "#/login"; return; }
+  if (!me) { navigate("/login"); return; }
   if (me.role !== "admin") {
     app.innerHTML = `<section class="card narrow">${errorBox("Admins only.")}</section>`;
     return;
@@ -1025,6 +1197,7 @@ async function viewAdmin() {
     <div class="tabs">
       <button id="tab-users" class="active">Users</button>
       <button id="tab-links">Links</button>
+      <button id="tab-abuse">Abuse reports</button>
     </div>
     <section class="card"><div id="admin-area"></div></section>`;
 
@@ -1224,19 +1397,43 @@ async function viewAdmin() {
     } catch (err) { box.innerHTML = errorBox(err.message); }
   };
 
+  const showAbuse = async () => {
+    document.getElementById("tab-abuse").classList.add("active");
+    document.getElementById("tab-users").classList.remove("active");
+    document.getElementById("tab-links").classList.remove("active");
+    const area = document.getElementById("admin-area");
+    const { reports } = await api("/api/admin/abuse-reports");
+    area.innerHTML = reports.length ? `<div style="overflow-x:auto"><table>
+      <thead><tr><th>When</th><th>Reported link</th><th>Reason</th><th>Details</th><th>Reporter</th></tr></thead>
+      <tbody>${reports.map((r) => `<tr><td>${new Date(r.createdAt).toLocaleString()}</td>
+        <td><div class="dest">${esc(r.url)}</div></td><td>${esc(r.reason)}</td>
+        <td><div class="dest">${esc(r.details || "")}</div></td>
+        <td>${esc(r.email || "—")}</td></tr>`).join("")}</tbody></table></div>`
+      : "<p class='hint'>No abuse reports yet.</p>";
+  };
   document.getElementById("tab-users").addEventListener("click", showUsers);
   document.getElementById("tab-links").addEventListener("click", showLinks);
+  document.getElementById("tab-abuse").addEventListener("click", showAbuse);
   showUsers();
 }
 
 // ---------- router ----------
 function route() {
-  const hash = location.hash || "#/";
-  const [path, query] = hash.slice(1).split("?");
-  const params = new URLSearchParams(query || "");
+  let path = location.pathname;
+  let params = new URLSearchParams(location.search);
+  if (location.hash.startsWith("#/")) {
+    const [hashPath, query] = location.hash.slice(1).split("?");
+    path = hashPath;
+    params = new URLSearchParams(query || "");
+    history.replaceState(null, "", path + (query ? "?" + query : ""));
+  }
+  document.title = path === "/pricing" ? "Pricing — SnipLink"
+    : path === "/features" ? "Features — SnipLink"
+    : "SnipLink — Free URL Shortener with Premium Geo Redirects & Analytics";
   window.scrollTo(0, 0);
   if (path === "/" || path === "") return viewHome();
-  if (path === "/pricing" || path === "/features") return viewPricing();
+  if (path === "/features") return viewFeatures();
+  if (path === "/pricing") return viewPricing();
   if (path === "/signup") return viewSignup();
   if (path === "/login") return viewLogin();
   if (path === "/forgot") return viewForgot();

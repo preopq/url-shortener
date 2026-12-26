@@ -132,3 +132,45 @@ it, swap the JSON store for Postgres — all access goes through `persist()`.
 ## Licence
 
 MIT.
+
+## Safety, custom domains, device/A-B/bio (Dec 2026 upgrade)
+
+- **Destination safety:** every create/edit/guest/bulk/API destination is checked.
+  Local rules always block private/localhost/IP-literal hosts, embedded credentials,
+  other-shortener loops (including SnipLink itself) and obvious phishing patterns.
+  External checks: Google Safe Browsing when `SAFE_BROWSING_API_KEY` is set, plus a
+  URLhaus host blocklist check (free, no key). External checks use a 2.5s timeout and
+  **fail open** if the list is unreachable, so an outage there cannot break shortening;
+  local rules still apply. `DISABLE_EXTERNAL_SAFETY_CHECKS=1` skips external checks
+  (tests/local dev only — never set in production).
+- **Rate limits:** guest shorten 10/hour + 30/day per IP; link creation 120/hour per
+  account; bulk 20/hour; domain requests 20/hour; abuse reports 10/hour per IP
+  (plus existing auth limits). Note: Worker rate-limit buckets are per-isolate
+  in-memory, so limits are approximate under Cloudflare scaling.
+- **Real paths:** `/pricing`, `/features`, `/login`, `/signup`, `/dashboard`,
+  `/admin` etc. serve the SPA; old `#/…` hash links still work and are rewritten.
+  The homepage HTML is pre-rendered with hero/features/pricing/FAQ for crawlers.
+- **Trust pages:** `/privacy` (cookies + 12-month/1,000-event click retention),
+  `/terms`, `/refund`, `/report-abuse` (form posts to `POST /api/report-abuse`,
+  stored in D1 `abuse_reports`; admin: `GET /api/admin/abuse-reports`).
+  Public support contact is support@sniplink.xyz (mailbox/forwarding must exist).
+- **Custom domains (Premium):** `POST /api/domains` returns a TXT ownership record
+  (`_sniplink.<domain>` = `sniplink-verify=<token>`); `POST /api/domains/<domain>/verify`
+  checks it via DNS-over-HTTPS. Verified domains can be attached to links
+  (`customDomain` on create/edit) and the Worker only resolves a link on a custom
+  host when that host is verified and the link uses it. The domain must CNAME to
+  sniplink.xyz **and** be activated as a Cloudflare custom hostname for the Worker
+  before traffic reaches it — DNS verification alone does not route traffic.
+  Aliases remain globally unique across domains.
+- **Device redirects (Premium):** `deviceRedirects: {android, ios, desktop}` on
+  create/edit; device match wins over geo, then A/B, then default.
+  `openInBrowser: true` (any plan) shows an "open in Chrome/Safari" interstitial
+  for in-app browsers (Facebook/Instagram/TikTok/etc.).
+- **A/B rotation (Premium):** `abVariantUrl` + `abWeight` (% to variant B);
+  variant is recorded in click events and shown as `byVariant` in stats.
+- **Link-in-bio (Premium):** claim a username via `POST /api/bio`; public page at
+  `/bio/<username>` listing chosen links.
+- **Broken-link alerts + retention:** Worker cron trigger (`17 3 * * *` UTC in
+  wrangler.toml) runs daily: prunes click events older than 12 months, HEAD/GET
+  checks Premium destinations, records `health` on the link and emails the owner
+  once when a link newly breaks. Node mirror runs the same check daily via interval.

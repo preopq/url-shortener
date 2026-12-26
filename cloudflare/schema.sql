@@ -30,3 +30,13 @@ CREATE TABLE IF NOT EXISTS pending_signups (
   data TEXT NOT NULL,
   expires_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS abuse_reports (
+  id TEXT PRIMARY KEY,
+  data TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS custom_domains (
+  domain TEXT PRIMARY KEY,
+  owner_id TEXT,
+  data TEXT NOT NULL
+);

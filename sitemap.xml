@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-<url><loc>https://sniplink.xyz/</loc><lastmod>2026-12-25</lastmod></url>
-<url><loc>https://sniplink.xyz/privacy</loc><lastmod>2026-12-25</lastmod></url>
-<url><loc>https://sniplink.xyz/terms</loc><lastmod>2026-12-25</lastmod></url>
-<url><loc>https://blog.sniplink.xyz/</loc><lastmod>2026-12-25</lastmod></url>
+<url><loc>https://sniplink.xyz/</loc><lastmod>2026-12-26</lastmod></url>
+<url><loc>https://sniplink.xyz/pricing</loc><lastmod>2026-12-26</lastmod></url>
+<url><loc>https://sniplink.xyz/features</loc><lastmod>2026-12-26</lastmod></url>
+<url><loc>https://sniplink.xyz/signup</loc><lastmod>2026-12-26</lastmod></url>
+<url><loc>https://sniplink.xyz/privacy</loc><lastmod>2026-12-26</lastmod></url>
+<url><loc>https://sniplink.xyz/terms</loc><lastmod>2026-12-26</lastmod></url>
+<url><loc>https://sniplink.xyz/refund</loc><lastmod>2026-12-26</lastmod></url>
+<url><loc>https://sniplink.xyz/report-abuse</loc><lastmod>2026-12-26</lastmod></url>
+<url><loc>https://blog.sniplink.xyz/</loc><lastmod>2026-12-26</lastmod></url>
 </urlset>

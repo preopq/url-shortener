@@ -16,7 +16,11 @@ const SESSION_DAYS = 30;
 const PBKDF2_ITERATIONS = 100000;
 const RESERVED = new Set(["index", "404", "links", "app", "styles", "api",
   "admin", "health", "login", "signup", "pricing", "dashboard", "favicon.ico",
-  "privacy", "terms", "blog"]);
+  "privacy", "terms", "blog", "features", "forgot", "reset", "refund",
+  "report-abuse", "bio", "checkout-success"]);
+const SPA_PATHS = new Set(["/", "/pricing", "/features", "/login", "/signup",
+  "/forgot", "/reset", "/dashboard", "/admin", "/checkout-success"]);
+const EVENT_RETENTION_MS = 365 * 86400000; // click events kept max 12 months
 
 const now = () => Date.now();
 const id = () => crypto.randomUUID();
@@ -116,6 +120,43 @@ async function saveLink(env, link) {
 async function deleteLink(env, alias) {
   await env.DB.prepare("DELETE FROM links WHERE alias = ?").bind(alias).run();
 }
+async function ensureExtraTables(env) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS abuse_reports (
+    id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at INTEGER NOT NULL)`).run();
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS custom_domains (
+    domain TEXT PRIMARY KEY, owner_id TEXT, data TEXT NOT NULL)`).run();
+}
+async function allAbuseReports(env) {
+  await ensureExtraTables(env);
+  const { results } = await env.DB.prepare("SELECT data FROM abuse_reports").all();
+  return results.map(parseRow).sort((a, b) => b.createdAt - a.createdAt);
+}
+async function saveAbuseReport(env, report) {
+  await ensureExtraTables(env);
+  await env.DB.prepare("INSERT OR REPLACE INTO abuse_reports (id, data, created_at) VALUES (?, ?, ?)")
+    .bind(report.id, JSON.stringify(report), report.createdAt).run();
+}
+async function allCustomDomains(env) {
+  await ensureExtraTables(env);
+  const { results } = await env.DB.prepare("SELECT data FROM custom_domains").all();
+  return results.map(parseRow);
+}
+async function getCustomDomain(env, domain) {
+  await ensureExtraTables(env);
+  return parseRow(await env.DB.prepare(
+    "SELECT data FROM custom_domains WHERE domain = ?")
+    .bind(String(domain || "").toLowerCase()).first());
+}
+async function saveCustomDomain(env, rec) {
+  await ensureExtraTables(env);
+  await env.DB.prepare("INSERT OR REPLACE INTO custom_domains (domain, owner_id, data) VALUES (?, ?, ?)")
+    .bind(rec.domain, rec.ownerId, JSON.stringify(rec)).run();
+}
+async function deleteCustomDomain(env, domain) {
+  await ensureExtraTables(env);
+  await env.DB.prepare("DELETE FROM custom_domains WHERE domain = ?")
+    .bind(String(domain || "").toLowerCase()).run();
+}
 async function allPayments(env) {
   const { results } = await env.DB.prepare("SELECT data FROM payments").all();
   return results.map(parseRow).sort((a, b) => a.at - b.at);
@@ -135,6 +176,109 @@ function redirect(location, cookie) {
 }
 
 // ---------- validation / misc ----------
+// ---------- destination safety ----------
+const SHORTENER_HOSTS = new Set(["bit.ly","tinyurl.com","t.co","goo.gl","ow.ly",
+  "is.gd","buff.ly","rebrand.ly","cutt.ly","shorturl.at","rb.gy","s.id",
+  "bl.ink","short.io","v.gd","tiny.cc","qr.ae","lnkd.in","sniplink.xyz",
+  "www.sniplink.xyz","blog.sniplink.xyz"]);
+function isPrivateHost(host) {
+  const h = String(host || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") ||
+      h.endsWith(".internal") || h.endsWith(".lan") || h.endsWith(".home")) return true;
+  if (h.includes(":")) // IPv6 literal: only allow clearly public (starts 2/3)
+    return !/^[23]/.test(h);
+  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+    (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127) ||
+    (a === 198 && (b === 18 || b === 19));
+}
+function assertSafeDestination(urlObj) {
+  const host = urlObj.hostname.toLowerCase();
+  if (urlObj.username || urlObj.password)
+    throw new Error("URLs with embedded credentials are not allowed.");
+  if (isPrivateHost(host))
+    throw new Error("That destination points to a private or local address and cannot be shortened.");
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":"))
+    throw new Error("IP-address destinations cannot be shortened. Use a domain name.");
+  if (SHORTENER_HOSTS.has(host))
+    throw new Error("Links to other URL shorteners (or to SnipLink itself) are not allowed.");
+  if (/(^|\.)(example|test|invalid|localhost)$/.test(host) && host !== "example.com" && !host.endsWith(".example.com"))
+    throw new Error("That destination domain cannot be shortened.");
+  if (/login|verify|secure|account|wallet|banking/.test(host) &&
+      /(free|bonus|claim|prize|gift|airdrop)/.test(host))
+    throw new Error("That destination looks like a phishing pattern and was blocked.");
+}
+// Async blocklist checks. Fail-open on network errors (documented in README):
+// local rules above always apply; external lists are best-effort with timeout.
+async function checkDestinationSafety(env, rawUrl) {
+  const url = new URL(rawUrl);
+  assertSafeDestination(url);
+  if (env && env.DISABLE_EXTERNAL_SAFETY_CHECKS === "1") return;
+  const key = env && env.SAFE_BROWSING_API_KEY;
+  try {
+    if (key) {
+      const res = await fetch(
+        `https://safebrowsing.googleapis.com/v4/threatMatches:find?key=${encodeURIComponent(key)}`,
+        { method: "POST", headers: { "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(2500),
+          body: JSON.stringify({ client: { clientId: "sniplink", clientVersion: "1.0" },
+            threatInfo: { threatTypes: ["MALWARE", "SOCIAL_ENGINEERING",
+              "UNWANTED_SOFTWARE", "POTENTIALLY_HARMFUL_APPLICATION"],
+              platformTypes: ["ANY_PLATFORM"], threatEntryTypes: ["URL"],
+              threatEntries: [{ url: rawUrl }] } }) });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (data.matches && data.matches.length) {
+          const err = new Error("That destination is flagged as malware or phishing by Google Safe Browsing and was blocked.");
+          err.status = 422; throw err;
+        }
+      }
+    }
+    // URLhaus (abuse.ch) host check — free, no key.
+    const form = new URLSearchParams({ host: url.hostname });
+    const res = await fetch("https://urlhaus-api.abuse.ch/v1/host/", {
+      method: "POST", body: form, signal: AbortSignal.timeout(2500) });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (data.query_status === "is_host" && Number(data.url_count) > 0 &&
+          (data.blacklists && (data.blacklists.spamhaus_dbl === "listed" ||
+           data.blacklists.surbl === "listed"))) {
+        const err = new Error("That destination host is on a malware blocklist (URLhaus) and was blocked.");
+        err.status = 422; throw err;
+      }
+    }
+  } catch (e) {
+    if (e && e.status === 422) throw e;
+    // fail open: external list unreachable — local rules already applied
+  }
+}
+function normaliseDeviceRedirects(input) {
+  if (input == null) return {};
+  if (typeof input !== "object" || Array.isArray(input))
+    throw new Error("deviceRedirects must be an object.");
+  const out = {};
+  for (const k of ["android", "ios", "desktop"])
+    if (input[k]) out[k] = validUrl(input[k]);
+  return out;
+}
+function deviceKind(ua) {
+  const s = String(ua || "");
+  if (/android/i.test(s)) return "android";
+  if (/iphone|ipad|ipod/i.test(s)) return "ios";
+  return "desktop";
+}
+function isInAppBrowser(ua) {
+  return /FBAN|FBAV|FB_IAB|Instagram|musical_ly|BytedanceWebview|TikTok|Twitter|LinkedInApp|Snapchat|Pinterest|Line\/|MicroMessenger|WhatsApp/i
+    .test(String(ua || ""));
+}
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
 function validUrl(raw) {
   let value = String(raw || "").trim();
   if (!/^[a-z][a-z0-9+.-]*:/i.test(value)) value = "https://" + value;
@@ -142,6 +286,7 @@ function validUrl(raw) {
   if (!["http:", "https:"].includes(url.protocol))
     throw new Error("Only http/https URLs are allowed.");
   if (!url.hostname.includes(".")) throw new Error("Enter a complete web address.");
+  assertSafeDestination(url);
   return url.href;
 }
 const validEmail = (email) =>
@@ -199,7 +344,9 @@ function publicUser(user) {
   return { id: user.id, name: user.name, email: user.email, role: user.role,
     plan: isPremium(user) ? "premium" : "free",
     planExpiresAt: user.planExpiresAt || null,
-    banned: !!user.banned, createdAt: user.createdAt };
+    banned: !!user.banned, createdAt: user.createdAt,
+    username: user.username || null, bioTitle: user.bioTitle || null,
+    bioText: user.bioText || null, bioLinks: user.bioLinks || [] };
 }
 const buckets = new Map();
 function rateLimited(key, limit, windowMs) {
@@ -302,7 +449,10 @@ function ruleLabel(rule) {
   return [rule.continent ? `continent:${rule.continent}` : null,
     rule.country, rule.region, rule.city].filter(Boolean).join("/");
 }
-function resolveDestination(link, geo) {
+function resolveDestination(link, geo, ua) {
+  const kind = deviceKind(ua);
+  const dev = (link.deviceRedirects || {})[kind];
+  if (dev) return { url: dev, matchedRule: `device:${kind}`, variant: null };
   const eq = (a, b) => a && b && String(a).toLowerCase() === String(b).toLowerCase();
   let best = null;
   for (const rule of link.geoRedirects || []) {
@@ -314,8 +464,14 @@ function resolveDestination(link, geo) {
       + (rule.country ? 2 : 0) + (rule.continent ? 1 : 0);
     if (!best || score > best.score) best = { rule, score };
   }
-  return best ? { url: best.rule.url, matchedRule: ruleLabel(best.rule) }
-              : { url: link.url, matchedRule: "Default" };
+  if (best) return { url: best.rule.url, matchedRule: ruleLabel(best.rule), variant: null };
+  if (link.abVariantUrl) {
+    const weight = Math.min(100, Math.max(0, Number(link.abWeight ?? 50)));
+    const toB = (crypto.getRandomValues(new Uint32Array(1))[0] % 100) < weight;
+    return toB ? { url: link.abVariantUrl, matchedRule: "A/B:B", variant: "B" }
+               : { url: link.url, matchedRule: "A/B:A", variant: "A" };
+  }
+  return { url: link.url, matchedRule: "Default", variant: null };
 }
 function parseUserAgent(ua) {
   const s = String(ua || "");
@@ -345,6 +501,7 @@ async function recordClick(env, request, url, link, geo, destination) {
     city: geo.city || null, continent: geo.continent || null,
     latitude: geo.latitude ?? null, longitude: geo.longitude ?? null,
     destination: destination.url, matchedRule: destination.matchedRule,
+    variant: destination.variant || null,
     referrer: referrer || null, referrerHost,
     utmSource: url.searchParams.get("utm_source"),
     utmMedium: url.searchParams.get("utm_medium"),
@@ -353,6 +510,8 @@ async function recordClick(env, request, url, link, geo, destination) {
     language: String(request.headers.get("accept-language") || "").split(",")[0] || null,
     visitor: ip ? (await sha256(cfg(env).ipSalt + ip)).slice(0, 16) : null,
   });
+  const cutoff = now() - EVENT_RETENTION_MS;
+  link.events = link.events.filter((e) => new Date(e.at).getTime() >= cutoff);
   if (link.events.length > MAX_EVENTS)
     link.events.splice(0, link.events.length - MAX_EVENTS);
   await saveLink(env, link);
@@ -397,6 +556,9 @@ function summarise(link, full) {
     byCity: countBy("city"), byReferrer: countBy("referrerHost"),
     byUtmSource: countBy("utmSource"), byUtmCampaign: countBy("utmCampaign"),
     byDestination: countBy("destination"), byMatchedRule: countBy("matchedRule"),
+    byVariant: countBy("variant"), deviceRedirects: link.deviceRedirects || {},
+    abVariantUrl: link.abVariantUrl || null, abWeight: link.abWeight ?? null,
+    health: link.health || null,
     byDevice: countBy("device"), byBrowser: countBy("browser"),
     byOs: countBy("os"),
     clicksByDay: Object.entries(byDay).map(([day, clicks]) => ({ day, clicks }))
@@ -407,14 +569,20 @@ function summarise(link, full) {
   };
 }
 function publicLink(env, url, link) {
-  const origin = originOf(env, url);
+  const origin = link.customDomain ? `https://${link.customDomain}` : originOf(env, url);
   return { alias: link.alias, url: link.url, title: link.title || null,
     tags: link.tags || [], shortUrl: `${origin}/${link.alias}`,
+    customDomain: link.customDomain || null,
+    deviceRedirects: link.deviceRedirects || {},
+    abVariantUrl: link.abVariantUrl || null,
+    abWeight: link.abWeight ?? null,
+    openInBrowser: !!link.openInBrowser,
+    health: link.health || null,
     clicks: link.clicks || 0, createdAt: link.createdAt,
     expiresAt: link.expiresAt || null, clickLimit: link.clickLimit || null,
     hasPassword: !!link.passwordHash, banned: !!link.banned,
     geoRedirects: link.geoRedirects || [],
-    qrUrl: `${origin}/api/qr/${link.alias}` };
+    qrUrl: `${originOf(env, url)}/api/qr/${link.alias}` };
 }
 
 // ---------- email ----------
@@ -456,8 +624,8 @@ async function stripeCheckout(env, url, user, plan) {
     throw new Error("Stripe is not configured. Set STRIPE_SECRET_KEY.");
   const form = new URLSearchParams({
     mode: "payment",
-    success_url: `${originOf(env, url)}/#/checkout-success?provider=stripe&session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${originOf(env, url)}/#/pricing`,
+    success_url: `${originOf(env, url)}/checkout-success?provider=stripe&session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${originOf(env, url)}/pricing`,
     customer_email: user.email,
     "line_items[0][quantity]": "1",
     "line_items[0][price_data][currency]": "usd",
@@ -497,7 +665,7 @@ async function paystackCheckout(env, url, user, plan) {
       "Content-Type": "application/json" },
     body: JSON.stringify({ email: user.email,
       amount: cfg(env).prices[plan].ngn * 100, reference,
-      callback_url: `${originOf(env, url)}/#/checkout-success?provider=paystack&reference=${reference}`,
+      callback_url: `${originOf(env, url)}/checkout-success?provider=paystack&reference=${reference}`,
       metadata: { userId: user.id, plan } }),
   });
   const data = await res.json();
@@ -528,6 +696,7 @@ function premiumOnly(user, feature) {
 }
 async function createLink(env, user, body) {
   const target = validUrl(body.url);
+  await checkDestinationSafety(env, target);
   const premium = isPremium(user);
   let alias = String(body.alias || "").trim().toLowerCase();
   if (alias) {
@@ -542,6 +711,25 @@ async function createLink(env, user, body) {
 
   const geoRedirects = normaliseGeoRedirects(body.geoRedirects ?? body.geo);
   if (geoRedirects.length) premiumOnly(user, "Geo redirects");
+  for (const g of geoRedirects) await checkDestinationSafety(env, g.url);
+  const deviceRedirects = normaliseDeviceRedirects(body.deviceRedirects);
+  if (Object.keys(deviceRedirects).length) premiumOnly(user, "Device redirects");
+  for (const u of Object.values(deviceRedirects)) await checkDestinationSafety(env, u);
+  let abVariantUrl = null, abWeight = null;
+  if (body.abVariantUrl) {
+    premiumOnly(user, "A/B link rotation");
+    abVariantUrl = validUrl(body.abVariantUrl);
+    await checkDestinationSafety(env, abVariantUrl);
+    abWeight = Math.min(100, Math.max(0, Number(body.abWeight ?? 50) || 0));
+  }
+  let customDomain = null;
+  if (body.customDomain) {
+    premiumOnly(user, "Custom domains");
+    customDomain = String(body.customDomain).trim().toLowerCase();
+    const rec = await getCustomDomain(env, customDomain);
+    if (!rec || rec.ownerId !== user.id || !rec.verified)
+      throw new Error("That custom domain is not verified on your account yet.");
+  }
   if (body.password) premiumOnly(user, "Password-protected links");
   if (body.expiresAt) premiumOnly(user, "Link expiry");
   if (body.clickLimit) premiumOnly(user, "Click limits");
@@ -565,7 +753,9 @@ async function createLink(env, user, body) {
     alias, url: target, ownerId: user ? user.id : null,
     title: body.title ? String(body.title).slice(0, 120) : null,
     tags: Array.isArray(body.tags) ? body.tags.slice(0, 10).map(String) : [],
-    geoRedirects, clicks: 0, events: [], createdAt: now(),
+    geoRedirects, deviceRedirects, abVariantUrl, abWeight, customDomain,
+    openInBrowser: !!body.openInBrowser,
+    health: null, clicks: 0, events: [], createdAt: now(),
     expiresAt, clickLimit: body.clickLimit ? Number(body.clickLimit) : null,
     passwordHash: body.password ? await hashPassword(String(body.password)) : null,
     banned: false,
@@ -573,11 +763,35 @@ async function createLink(env, user, body) {
   await saveLink(env, link);
   return link;
 }
-async function applyLinkEdit(link, body) {
-  if (body.url) link.url = validUrl(body.url);
+async function applyLinkEdit(env, link, body, user) {
+  if (body.url) { link.url = validUrl(body.url); await checkDestinationSafety(env, link.url); }
   if (body.title !== undefined) link.title = body.title ? String(body.title).slice(0, 120) : null;
   if (body.tags !== undefined) link.tags = Array.isArray(body.tags) ? body.tags.slice(0, 10).map(String) : [];
-  if (body.geoRedirects !== undefined) link.geoRedirects = normaliseGeoRedirects(body.geoRedirects);
+  if (body.geoRedirects !== undefined) {
+    link.geoRedirects = normaliseGeoRedirects(body.geoRedirects);
+    for (const g of link.geoRedirects) await checkDestinationSafety(env, g.url);
+  }
+  if (body.deviceRedirects !== undefined) {
+    link.deviceRedirects = normaliseDeviceRedirects(body.deviceRedirects);
+    for (const u of Object.values(link.deviceRedirects)) await checkDestinationSafety(env, u);
+  }
+  if (body.abVariantUrl !== undefined) {
+    link.abVariantUrl = body.abVariantUrl ? validUrl(body.abVariantUrl) : null;
+    if (link.abVariantUrl) await checkDestinationSafety(env, link.abVariantUrl);
+  }
+  if (body.abWeight !== undefined)
+    link.abWeight = Math.min(100, Math.max(0, Number(body.abWeight) || 0));
+  if (body.openInBrowser !== undefined) link.openInBrowser = !!body.openInBrowser;
+  if (body.customDomain !== undefined) {
+    if (!body.customDomain) link.customDomain = null;
+    else {
+      const domain = String(body.customDomain).trim().toLowerCase();
+      const rec = await getCustomDomain(env, domain);
+      if (!rec || !rec.verified || (user && rec.ownerId !== user.id && user.role !== "admin"))
+        throw new Error("That custom domain is not verified on your account yet.");
+      link.customDomain = domain;
+    }
+  }
   if (body.expiresAt !== undefined)
     link.expiresAt = body.expiresAt ? Date.parse(body.expiresAt) : null;
   if (body.clickLimit !== undefined)
@@ -602,6 +816,8 @@ const STATIC_MAP = { "/": "/index.html", "/index.html": "/index.html",
   "/styles.css": "/styles.css", "/app.js": "/app.js", "/links.json": "/links.json",
   "/privacy": "/privacy.html", "/privacy.html": "/privacy.html",
   "/terms": "/terms.html", "/terms.html": "/terms.html",
+  "/refund": "/refund.html", "/refund.html": "/refund.html",
+  "/report-abuse": "/abuse.html", "/abuse.html": "/abuse.html",
   "/logo.svg": "/logo.svg", "/logo.png": "/logo.png",
   "/favicon-32.png": "/favicon-32.png", "/favicon.ico": "/favicon-32.png",
   "/apple-touch-icon.png": "/apple-touch-icon.png",
@@ -662,6 +878,94 @@ else document.getElementById('e').textContent=d.error||'Wrong password.';});
 </script></body></html>`;
 }
 
+
+function interstitialPage(destination) {
+  const dest = escapeHtml(destination);
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Open in browser — SnipLink</title>
+<style>body{font-family:system-ui,sans-serif;background:#dff2fa;color:#17303f;display:grid;place-items:center;min-height:100vh;margin:0}
+.card{background:#fff;padding:32px;border-radius:18px;max-width:400px;width:90%;box-shadow:0 12px 32px rgba(27,79,114,.12);text-align:center}
+a.btn{display:block;padding:14px;margin:12px 0;background:#1b4f72;color:#fff;border-radius:10px;font-weight:700;text-decoration:none}
+a.alt{background:#d9a05b}.hint{color:#5b7183;font-size:.92rem;line-height:1.55}</style></head>
+<body><div class="card"><h2>Open in your browser</h2>
+<p class="hint">You're viewing this inside an app's built-in browser, which can break logins, payments and downloads. For the best experience, open this link in Chrome or Safari: tap the <strong>⋯</strong> or share menu and choose <strong>“Open in browser”</strong>.</p>
+<a class="btn" href="${dest}" target="_blank" rel="noopener">Open destination</a>
+<a class="btn alt" href="${dest}">Continue here anyway</a>
+<p class="hint" style="word-break:break-all">${dest}</p></div></body></html>`;
+}
+function bioPage(user, links, origin) {
+  const items = links.map((l) =>
+    `<a class="bio-link" href="${origin}/${escapeHtml(l.alias)}">${escapeHtml(l.title || l.alias)}</a>`).join("");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escapeHtml(user.bioTitle || user.name)} — SnipLink</title>
+<meta name="description" content="${escapeHtml(user.bioText || "")}">
+<link rel="canonical" href="${origin}/bio/${escapeHtml(user.username)}">
+<style>body{font-family:system-ui,sans-serif;background:linear-gradient(160deg,#dff2fa,#fff7ea);color:#17303f;margin:0;min-height:100vh}
+.wrap{max-width:520px;margin:0 auto;padding:48px 20px;text-align:center}
+.avatar{width:84px;height:84px;border-radius:50%;background:#0284c7;color:#fff;font-size:36px;font-weight:800;display:grid;place-items:center;margin:0 auto 14px}
+.bio-link{display:block;background:#fff;border:1.5px solid #dbeafe;border-radius:14px;padding:16px;margin:12px 0;font-weight:700;color:#075985;text-decoration:none;box-shadow:0 6px 18px rgba(27,79,114,.08)}
+footer{color:#5b7183;font-size:.85rem;margin-top:36px}footer a{color:#075985}</style></head>
+<body><div class="wrap"><div class="avatar">${escapeHtml((user.name || "S").slice(0,1).toUpperCase())}</div>
+<h1>${escapeHtml(user.bioTitle || user.name)}</h1>
+${user.bioText ? `<p>${escapeHtml(user.bioText)}</p>` : ""}
+${items || "<p>No links yet.</p>"}
+<footer>Powered by <a href="${origin}">SnipLink</a></footer></div></body></html>`;
+}
+async function verifyDomainTxt(domain, token) {
+  try {
+    const res = await fetch(
+      `https://cloudflare-dns.com/dns-query?name=_sniplink.${encodeURIComponent(domain)}&type=TXT`,
+      { headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(4000) });
+    const data = await res.json();
+    return (data.Answer || []).some((a) =>
+      String(a.data).replace(/"/g, "").includes(`sniplink-verify=${token}`));
+  } catch { return false; }
+}
+async function runScheduledChecks(env) {
+  const links = await allLinks(env);
+  const usersById = Object.fromEntries((await allUsers(env)).map((u) => [u.id, u]));
+  let checked = 0, broken = 0, alerted = 0, pruned = 0;
+  for (const link of links) {
+    const before = (link.events || []).length;
+    const cutoff = now() - EVENT_RETENTION_MS;
+    link.events = (link.events || []).filter((e) => new Date(e.at).getTime() >= cutoff);
+    if (link.events.length !== before) { pruned++; await saveLink(env, link); }
+    const owner = link.ownerId ? usersById[link.ownerId] : null;
+    if (!owner || !isPremium(owner) || link.banned) continue;
+    checked++;
+    let status = null, ok = false;
+    try {
+      let res = await fetch(link.url, { method: "HEAD", redirect: "follow",
+        signal: AbortSignal.timeout(6000),
+        headers: { "User-Agent": "SnipLink-LinkChecker/1.0" } });
+      if (res.status === 405 || res.status === 501)
+        res = await fetch(link.url, { method: "GET", redirect: "follow",
+          signal: AbortSignal.timeout(6000),
+          headers: { "User-Agent": "SnipLink-LinkChecker/1.0" } });
+      status = res.status; ok = res.status < 400;
+    } catch { ok = false; }
+    const wasBroken = link.health && link.health.status === "broken";
+    link.health = { status: ok ? "ok" : "broken", httpStatus: status, checkedAt: now() };
+    if (!ok) {
+      broken++;
+      if (!wasBroken) {
+        const sent = await sendEmail(env, owner.email,
+          `⚠️ Your SnipLink /${link.alias} destination looks broken`,
+          `<p>Hi ${escapeHtml(owner.name)},</p><p>Our daily check could not reach the destination of ` +
+          `<strong>sniplink.xyz/${escapeHtml(link.alias)}</strong> (${escapeHtml(link.url)})` +
+          `${status ? ` — it returned HTTP ${status}` : ""}.</p>` +
+          `<p>Please check the destination or update the link in your dashboard. ` +
+          `We will not email again about this link until it recovers and breaks again.</p>`);
+        if (sent) alerted++;
+      }
+    }
+    await saveLink(env, link);
+  }
+  return { checked, broken, alerted, pruned };
+}
+
 // ---------- main handler ----------
 async function handle(request, env) {
   const url = new URL(request.url);
@@ -690,7 +994,9 @@ async function handle(request, env) {
         features: ["Unlimited links", "Custom aliases", "Geo redirects",
           "Full analytics: country, city, referrer, UTM, device",
           "QR codes", "Password-protected links", "Link expiry & click limits",
-          "Bulk shortening", "API access", "Titles, tags & link editing"] },
+          "Bulk shortening", "API access", "Titles, tags & link editing",
+          "Device redirects", "Custom domains", "A/B link rotation",
+          "Link-in-bio page", "Broken-link alerts"] },
       providers: { stripe: !!env.STRIPE_SECRET_KEY,
                    paystack: !!env.PAYSTACK_SECRET_KEY,
                    google: !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET) },
@@ -747,7 +1053,7 @@ async function handle(request, env) {
     await saveUser(env, user);
     const cookie = await createSession(env, url, user.id);
     return redirect(
-      `${originOf(env, url)}/#/${user.role === "admin" ? "admin" : "dashboard"}`, cookie);
+      `${originOf(env, url)}/${user.role === "admin" ? "admin" : "dashboard"}`, cookie);
   }
   // Manual sign-up requires email verification: start -> code emailed -> verify creates account.
   if ((pathname === "/api/auth/register" || pathname === "/api/auth/register/start") && method === "POST") {
@@ -870,7 +1176,7 @@ async function handle(request, env) {
       await env.DB.prepare(
         "INSERT OR REPLACE INTO resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
         .bind(await sha256(token), user.id, now() + 3600000).run();
-      const resetUrl = `${originOf(env, url)}/#/reset?token=${token}`;
+      const resetUrl = `${originOf(env, url)}/reset?token=${token}`;
       const sent = await sendEmail(env, user.email, "Reset your SnipLink password",
         `<p>Hi ${user.name},</p><p>Reset your password here (valid 1 hour):</p>` +
         `<p><a href="${resetUrl}">${resetUrl}</a></p>` +
@@ -900,9 +1206,42 @@ async function handle(request, env) {
     return json(200, { ok: true });
   }
 
+
+  // ----- abuse reports (public) -----
+  if (pathname === "/api/report-abuse" && method === "POST") {
+    if (rateLimited("abuse:" + clientIp(request), 10, 3600000))
+      return fail(429, "Too many reports. Try again later.");
+    const body = await readBody(request);
+    const reported = String(body.url || "").trim().slice(0, 500);
+    if (!reported) return fail(400, "Tell us which link you are reporting.");
+    const report = { id: id(), url: reported,
+      reason: ["phishing","malware","spam","fraud","other"].includes(body.reason) ? body.reason : "other",
+      details: String(body.details || "").slice(0, 2000),
+      email: validEmail(body.email) ? String(body.email).trim().toLowerCase() : null,
+      status: "open", createdAt: now() };
+    await saveAbuseReport(env, report);
+    return json(201, { ok: true, id: report.id });
+  }
+
+  // ----- public link-in-bio page -----
+  const bioMatch = pathname.match(/^\/bio\/([a-z0-9_-]+)$/i);
+  if (bioMatch && method === "GET") {
+    const username = bioMatch[1].toLowerCase();
+    const owner = (await allUsers(env)).find((u) => u.username === username && !u.banned);
+    if (!owner || !isPremium(owner)) return notFound(env, request, url);
+    const mine = (await allLinks(env)).filter((l) =>
+      l.ownerId === owner.id && !l.banned &&
+      (owner.bioLinks || []).includes(l.alias));
+    const ordered = (owner.bioLinks || [])
+      .map((a) => mine.find((l) => l.alias === a)).filter(Boolean);
+    return new Response(bioPage(owner, ordered, originOf(env, url)),
+      { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+  }
+
   // ----- guest shorten -----
   if (pathname === "/api/guest/shorten" && method === "POST") {
-    if (rateLimited("guest:" + clientIp(request), 20, 86400000))
+    if (rateLimited("guest:" + clientIp(request), 10, 3600000) ||
+        rateLimited("guestday:" + clientIp(request), 30, 86400000))
       return fail(429, "Guest limit reached. Create a free account for more links.");
     const body = await readBody(request);
     const link = await createLink(env, null, { url: body.url });
@@ -919,11 +1258,15 @@ async function handle(request, env) {
 
   if (pathname === "/api/links" && method === "POST") {
     const denied = requireUser(); if (denied) return denied;
+    if (rateLimited("create:" + user.id, 120, 3600000))
+      return fail(429, "Too many links created. Try again later.");
     const link = await createLink(env, user, await readBody(request));
     return json(201, { link: publicLink(env, url, link) });
   }
   if (pathname === "/api/bulk" && method === "POST") {
     const denied = requireUser(); if (denied) return denied;
+    if (rateLimited("bulk:" + user.id, 20, 3600000))
+      return fail(429, "Too many bulk requests. Try again later.");
     premiumOnly(user, "Bulk shortening");
     const body = await readBody(request);
     const urls = Array.isArray(body.urls) ? body.urls.slice(0, 100) : [];
@@ -943,6 +1286,84 @@ async function handle(request, env) {
       .map((l) => publicLink(env, url, l));
     return json(200, { links: mine, plan: publicUser(user).plan });
   }
+
+  // ----- custom domains (Premium) -----
+  if (pathname === "/api/domains" && method === "GET") {
+    const denied = requireUser(); if (denied) return denied;
+    const mine = (await allCustomDomains(env)).filter((d) => d.ownerId === user.id);
+    return json(200, { domains: mine });
+  }
+  if (pathname === "/api/domains" && method === "POST") {
+    const denied = requireUser(); if (denied) return denied;
+    premiumOnly(user, "Custom domains");
+    if (rateLimited("domains:" + user.id, 20, 3600000))
+      return fail(429, "Too many domain requests. Try again later.");
+    const body = await readBody(request);
+    const domain = String(body.domain || "").trim().toLowerCase()
+      .replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    if (!/^(?=.{4,253}$)([a-z0-9-]+\.)+[a-z]{2,}$/.test(domain) ||
+        domain === "sniplink.xyz" || domain.endsWith(".sniplink.xyz"))
+      return fail(400, "Enter a valid domain or subdomain you own, e.g. go.yourbrand.com.");
+    const existing = await getCustomDomain(env, domain);
+    if (existing && existing.ownerId !== user.id)
+      return fail(409, "That domain is already claimed by another account.");
+    const rec = existing || { domain, ownerId: user.id, verified: false,
+      token: randomHex(16), createdAt: now(), verifiedAt: null };
+    await saveCustomDomain(env, rec);
+    return json(201, { domain: rec,
+      instructions: {
+        txt: { name: `_sniplink.${domain}`, value: `sniplink-verify=${rec.token}` },
+        cname: { name: domain, value: "sniplink.xyz" },
+        note: "Add the TXT record to prove ownership, then verify. Point the domain at SnipLink with the CNAME; final activation on Cloudflare (custom hostname) may also be required before links resolve on it." } });
+  }
+  const domainMatch = pathname.match(/^\/api\/domains\/([a-z0-9.-]+)(\/verify)?$/i);
+  if (domainMatch && (method === "POST" || method === "DELETE")) {
+    const denied = requireUser(); if (denied) return denied;
+    const domain = domainMatch[1].toLowerCase();
+    const rec = await getCustomDomain(env, domain);
+    if (!rec || rec.ownerId !== user.id) return fail(404, "Domain not found.");
+    if (method === "DELETE") {
+      await deleteCustomDomain(env, domain);
+      return json(200, { deleted: domain });
+    }
+    rec.verified = await verifyDomainTxt(domain, rec.token);
+    rec.verifiedAt = rec.verified ? now() : null;
+    await saveCustomDomain(env, rec);
+    return json(200, { domain: rec,
+      message: rec.verified ? "Domain verified ✓"
+        : "TXT record not found yet. DNS can take a while to propagate — try again shortly." });
+  }
+
+  // ----- link-in-bio settings (Premium) -----
+  if (pathname === "/api/bio" && method === "GET") {
+    const denied = requireUser(); if (denied) return denied;
+    return json(200, { username: user.username || null,
+      bioTitle: user.bioTitle || null, bioText: user.bioText || null,
+      bioLinks: user.bioLinks || [],
+      bioUrl: user.username ? `${originOf(env, url)}/bio/${user.username}` : null });
+  }
+  if (pathname === "/api/bio" && method === "POST") {
+    const denied = requireUser(); if (denied) return denied;
+    premiumOnly(user, "Link-in-bio page");
+    const body = await readBody(request);
+    const username = String(body.username || "").trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9_-]{2,29}$/.test(username) || RESERVED.has(username))
+      return fail(400, "Username must be 3–30 characters: letters, numbers, hyphens, underscores.");
+    const taken = (await allUsers(env))
+      .some((u) => u.username === username && u.id !== user.id);
+    if (taken) return fail(409, "That username is taken.");
+    user.username = username;
+    user.bioTitle = body.bioTitle ? String(body.bioTitle).slice(0, 80) : null;
+    user.bioText = body.bioText ? String(body.bioText).slice(0, 280) : null;
+    const wanted = Array.isArray(body.bioLinks) ? body.bioLinks.slice(0, 30) : [];
+    const mine = new Set((await allLinks(env))
+      .filter((l) => l.ownerId === user.id).map((l) => l.alias));
+    user.bioLinks = wanted.map((a) => String(a).toLowerCase()).filter((a) => mine.has(a));
+    await saveUser(env, user);
+    return json(200, { username, bioUrl: `${originOf(env, url)}/bio/${username}`,
+      bioLinks: user.bioLinks });
+  }
+
   const myLink = pathname.match(/^\/api\/my\/links\/([a-z0-9_-]+)(\/stats)?$/i);
   if (myLink) {
     const denied = requireUser(); if (denied) return denied;
@@ -957,7 +1378,7 @@ async function handle(request, env) {
     }
     if (method === "PATCH") {
       premiumOnly(user, "Link editing");
-      await applyLinkEdit(link, await readBody(request));
+      await applyLinkEdit(env, link, await readBody(request), user);
       await saveLink(env, link);
       return json(200, { link: publicLink(env, url, link) });
     }
@@ -1073,6 +1494,9 @@ async function handle(request, env) {
         payments: payments.slice(-20).reverse(),
       });
     }
+    if (pathname === "/api/admin/abuse-reports" && method === "GET") {
+      return json(200, { reports: await allAbuseReports(env) });
+    }
     if (pathname === "/api/admin/users" && method === "GET") {
       const links = await allLinks(env);
       return json(200, { users: (await allUsers(env))
@@ -1146,7 +1570,7 @@ async function handle(request, env) {
       const link = await getLink(env, alias);
       if (!link) return fail(404, "Link not found.");
       const body = await readBody(request);
-      await applyLinkEdit(link, body);
+      await applyLinkEdit(env, link, body, user);
       if (body.banned !== undefined) link.banned = !!body.banned;
       if (body.newAlias) {
         const next = String(body.newAlias).trim().toLowerCase();
@@ -1188,6 +1612,10 @@ async function handle(request, env) {
   if (method === "GET" || method === "HEAD") {
     const blog = await blogAsset(env, request, url, pathname);
     if (blog) return blog;
+    if (SPA_PATHS.has(pathname)) {
+      const asset = await assetFetch(env, request, url, "/index.html");
+      if (asset) return asset;
+    }
     if (STATIC_MAP[pathname]) {
       const asset = await assetFetch(env, request, url, STATIC_MAP[pathname]);
       if (asset) return asset;
@@ -1209,9 +1637,23 @@ async function handle(request, env) {
       if (link.passwordHash)
         return new Response(passwordPage(alias), { status: 200,
           headers: { "Content-Type": "text/html; charset=utf-8" } });
+      const host = url.hostname.toLowerCase();
+      const isMainHost = host === "sniplink.xyz" || host.endsWith(".workers.dev") ||
+        host === "localhost";
+      if (!isMainHost) {
+        const rec = await getCustomDomain(env, host);
+        if (!rec || !rec.verified || link.customDomain !== host)
+          return notFound(env, request, url);
+      }
       const geo = await resolveGeo(env, request);
-      const destination = resolveDestination(link, geo);
+      const ua = request.headers.get("user-agent") || "";
+      const destination = resolveDestination(link, geo, ua);
       await recordClick(env, request, url, link, geo, destination);
+      if (link.openInBrowser && isInAppBrowser(ua) &&
+          url.searchParams.get("inapp") !== "1")
+        return new Response(interstitialPage(destination.url), { status: 200,
+          headers: { "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store" } });
       return redirect(destination.url);
     }
   }
@@ -1223,7 +1665,8 @@ async function handle(request, env) {
     if (!(await verifyPassword(String(body.password || ""), target.passwordHash)))
       return fail(401, "Wrong password.");
     const geo = await resolveGeo(env, request);
-    const destination = resolveDestination(target, geo);
+    const destination = resolveDestination(target, geo,
+      request.headers.get("user-agent") || "");
     await recordClick(env, request, url, target, geo, destination);
     return json(200, { url: destination.url });
   }
@@ -1238,6 +1681,9 @@ async function handle(request, env) {
 }
 
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runScheduledChecks(env));
+  },
   async fetch(request, env) {
     try {
       return await handle(request, env);

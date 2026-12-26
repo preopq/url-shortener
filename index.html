@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="description" content="SnipLink — shorten links, redirect by country, and track every click. Free plan and Premium with geo redirects, analytics, QR codes and API access.">
-  <title>SnipLink — URL Shortener with Geo Redirects & Analytics</title>
+  <meta name="description" content="SnipLink is a free URL shortener: shorten links instantly without an account, or create a free account for 25 links a month. Premium adds custom aliases, geo redirects, full analytics, QR codes, custom domains and API access.">
+  <title>SnipLink — Free URL Shortener with Premium Geo Redirects & Analytics</title>
+  <link rel="canonical" href="https://sniplink.xyz/">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
@@ -12,34 +13,68 @@
   <meta name="theme-color" content="#0284c7">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="SnipLink">
-  <meta property="og:title" content="SnipLink — URL Shortener with Geo Redirects & Analytics">
-  <meta property="og:description" content="Short links. Smart redirects. Real analytics. Free plan and Premium with geo redirects, QR codes and API access.">
+  <meta property="og:title" content="SnipLink — Free URL Shortener">
+  <meta property="og:description" content="Shorten links free, no account needed. Premium adds geo and device redirects, full analytics, QR codes, custom domains and API access.">
   <meta property="og:url" content="https://sniplink.xyz/">
   <meta property="og:image" content="https://sniplink.xyz/og-image.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="SnipLink — URL Shortener with Geo Redirects & Analytics">
+  <meta name="twitter:title" content="SnipLink — Free URL Shortener">
   <meta name="twitter:description" content="Short links. Smart redirects. Real analytics.">
   <meta name="twitter:image" content="https://sniplink.xyz/og-image.png">
-  <link rel="stylesheet" href="/styles.css?v=20261226">
+  <link rel="stylesheet" href="/styles.css?v=20261226b">
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"SnipLink","url":"https://sniplink.xyz/","applicationCategory":"UtilitiesApplication","operatingSystem":"Web","offers":[{"@type":"Offer","name":"Free","price":"0","priceCurrency":"USD"},{"@type":"Offer","name":"Premium monthly","price":"9","priceCurrency":"USD"}]}</script>
 </head>
 <body>
   <header class="nav">
-    <a class="brand" href="#/"><img src="/logo.svg" alt="SnipLink logo" width="34" height="34"> SnipLink</a>
+    <a class="brand" href="/"><img src="/logo.svg" alt="SnipLink logo" width="34" height="34"> SnipLink</a>
     <nav id="nav-links">
-      <a href="#/pricing">Pricing</a>
-      <a href="#/features">Features</a>
+      <a href="/pricing">Pricing</a>
+      <a href="/features">Features</a>
       <a href="https://blog.sniplink.xyz">Blog</a>
-      <span id="nav-auth"></span>
+      <span id="nav-auth"><a href="/login">Log in</a> <a class="button-like primary" href="/signup">Sign up free</a></span>
     </nav>
   </header>
-  <main id="app" class="wrap"></main>
+  <main id="app" class="wrap">
+    <section class="hero">
+      <h1>Create short, memorable links in seconds</h1>
+      <p>SnipLink turns long URLs into clean short links. Shorten free right here — no account needed — or create a free account for 25 links a month with basic click counts. Premium adds custom aliases, geo and device redirects, full click analytics, QR codes, password protection, custom domains, A/B rotation, link-in-bio pages and API access.</p>
+      <p><a class="button-like gold big" href="/signup">Create free account</a> <a class="button-like big" href="/pricing">See plans &amp; pricing</a></p>
+    </section>
+    <section class="card" aria-label="URL shortener">
+      <h2>Shorten a URL — free, no sign-up</h2>
+      <p>Paste a long URL into the shortener when JavaScript loads, or create a free account to keep your links in a dashboard. Guest links never expire.</p>
+    </section>
+    <section id="features">
+      <h2 style="text-align:center">Features</h2>
+      <div class="grid">
+        <div class="feature"><h3>🌍 Geo redirects (Premium)</h3><p>One link, a different destination per country, region, city or continent.</p></div>
+        <div class="feature"><h3>📱 Device redirects (Premium)</h3><p>Send Android, iPhone and desktop visitors to different destinations, with an open-in-browser option for in-app browsers.</p></div>
+        <div class="feature"><h3>📊 Full analytics (Premium)</h3><p>Country, city, referrer, UTM campaign, device and browser for every click. Free accounts see basic click counts.</p></div>
+        <div class="feature"><h3>✏️ Custom aliases &amp; domains (Premium)</h3><p>Memorable aliases, plus your own verified custom domain for branded short links.</p></div>
+        <div class="feature"><h3>🔒 Password, expiry &amp; QR (Premium)</h3><p>Password-protected links, expiry dates, click limits and printable QR codes.</p></div>
+        <div class="feature"><h3>⚡ Bulk, API, A/B &amp; bio pages (Premium)</h3><p>Shorten 100 links at once, automate with API keys, split-test destinations and publish a link-in-bio page.</p></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2 style="text-align:center">Pricing</h2>
+      <p><strong>Free:</strong> guest shortening plus 25 links/month on a free account, basic click counts, links never expire.</p>
+      <p><strong>Premium:</strong> ₦5,000 or $9 per month (₦45,000 or $79 per year) — unlimited links and every advanced feature above. See the <a href="/pricing">pricing page</a> and <a href="/refund">refund policy</a>.</p>
+    </section>
+    <section class="card">
+      <h2 style="text-align:center">Frequently asked questions</h2>
+      <h3>Is SnipLink free?</h3><p>Yes. Shorten as a guest with no account, or use a free account for 25 links a month with basic click counts. Geo redirects and full analytics are Premium features.</p>
+      <h3>Do short links expire?</h3><p>No, unless you set an expiry date or click limit yourself (Premium).</p>
+      <h3>How do I report a harmful link?</h3><p>Use our <a href="/report-abuse">Report abuse</a> page or email <a href="mailto:support@sniplink.xyz">support@sniplink.xyz</a>.</p>
+    </section>
+  </main>
   <footer class="footer">
     <p><img src="/logo.svg" alt="" width="22" height="22" style="vertical-align:-5px"> <strong>SnipLink</strong> — short links, smart redirects, real analytics.</p>
-    <p><a href="#/pricing">Pricing</a> · <a href="#/signup">Create free account</a> · <a href="#/login">Log in</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></p>
+    <p>SnipLink is operated by Mishael Bassey. Support: <a href="mailto:support@sniplink.xyz">support@sniplink.xyz</a></p>
+    <p><a href="/pricing">Pricing</a> · <a href="/features">Features</a> · <a href="/signup">Create free account</a> · <a href="/login">Log in</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/refund">Refunds</a> · <a href="/report-abuse">Report abuse</a></p>
   </footer>
-  <script src="/app.js?v=20261226"></script>
-  <script src="/consent.js?v=20261226"></script>
+  <script src="/app.js?v=20261226b"></script>
+  <script src="/consent.js?v=20261226b"></script>
 </body>
 </html>

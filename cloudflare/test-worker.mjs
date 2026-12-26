@@ -5,9 +5,11 @@ import worker from "./worker.js";
 // ---- mock D1: supports the SQL patterns worker.js uses ----
 function mockD1() {
   const tables = { users: new Map(), links: new Map(), sessions: new Map(),
-    resets: new Map(), payments: new Map(), pending_signups: new Map() };
+    resets: new Map(), payments: new Map(), pending_signups: new Map(),
+    abuse_reports: new Map(), custom_domains: new Map() };
   const pk = { users: "id", links: "alias", sessions: "token_hash",
-    resets: "token_hash", payments: "id", pending_signups: "email" };
+    resets: "token_hash", payments: "id", pending_signups: "email",
+    abuse_reports: "id", custom_domains: "domain" };
   function run(sql, params) {
     if (/^CREATE TABLE/i.test(sql.trim())) return { rows: [] };
     let u = sql.match(/UPDATE (\w+) SET (.+?) WHERE (\w+) = \?/i);
@@ -54,7 +56,7 @@ function mockD1() {
   };
 }
 const ASSET_FILES = new Set(["/index.html", "/app.js", "/styles.css",
-  "/privacy.html", "/terms.html", "/404.html", "/logo.svg", "/robots.txt",
+  "/privacy.html", "/terms.html", "/refund.html", "/abuse.html", "/404.html", "/logo.svg", "/robots.txt",
   "/sitemap.xml", "/blog/index.html", "/blog/sitemap.xml", "/blog/robots.txt",
   "/blog/geo-redirects-guide.html", "/blog/img/geo-redirects-guide.png"]);
 const mockAssets = {
@@ -67,7 +69,8 @@ const mockAssets = {
 };
 const env = { DB: mockD1(), ASSETS: mockAssets,
   BASE_URL: "https://sniplink.xyz", ADMIN_EMAIL: "admin@example.com",
-  ALLOW_DEV_RESET_LINK: "1", ALLOW_DEV_VERIFICATION_CODE: "1" };
+  ALLOW_DEV_RESET_LINK: "1", ALLOW_DEV_VERIFICATION_CODE: "1",
+  DISABLE_EXTERNAL_SAFETY_CHECKS: "1" };
 
 let cookie = "";
 async function call(method, path, { body, headers = {}, cf, host } = {}) {
@@ -264,6 +267,80 @@ try {
   await registerVerified("Other", "other@example.com", "password123");
   r = await call("GET", "/api/admin/users");
   assert.equal(r.status, 403); ok("non-admin blocked");
+
+
+  // real paths, trust pages, abuse report
+  r = await call("GET", "/pricing");
+  assert.match(r.text, /asset:\/index\.html/); ok("real path /pricing serves SPA");
+  r = await call("GET", "/features");
+  assert.match(r.text, /asset:\/index\.html/); ok("real path /features serves SPA");
+  r = await call("GET", "/refund");
+  assert.match(r.text, /asset:\/refund\.html/); ok("refund page");
+  r = await call("GET", "/report-abuse");
+  assert.match(r.text, /asset:\/abuse\.html/); ok("report abuse page");
+  cookie = "";
+  r = await call("POST", "/api/report-abuse",
+    { body: { url: "https://sniplink.xyz/bad", reason: "phishing", details: "fake login" } });
+  assert.equal(r.status, 201); assert.ok(r.json.id); ok("abuse report stored");
+
+  // safety: private IP, shortener loop, credentials blocked
+  r = await call("POST", "/api/guest/shorten", { body: { url: "http://127.0.0.1/admin" } });
+  assert.equal(r.status, 400); ok("private destination blocked");
+  r = await call("POST", "/api/guest/shorten", { body: { url: "https://bit.ly/abc" } });
+  assert.equal(r.status, 400); ok("shortener loop blocked");
+  r = await call("POST", "/api/guest/shorten", { body: { url: "https://user:pass@example.com/" } });
+  assert.equal(r.status, 400); ok("credential URL blocked");
+
+  // premium: device redirects, A/B, in-app, domains, bio (free user was granted premium)
+  await call("POST", "/api/auth/login",
+    { body: { email: "free@example.com", password: "newpassword456" } });
+  r = await call("POST", "/api/links", { body: {
+    url: "https://example.com/desktop", alias: "device1",
+    deviceRedirects: { android: "https://example.com/android",
+      ios: "https://example.com/ios" },
+    openInBrowser: true } });
+  assert.equal(r.status, 201); ok("create device link");
+  r = await call("GET", "/device1",
+    { headers: { "User-Agent": "Mozilla/5.0 (Linux; Android 14) Chrome" } });
+  assert.equal(r.headers.get("location"), "https://example.com/android");
+  r = await call("GET", "/device1",
+    { headers: { "User-Agent": "Mozilla/5.0 (iPhone) Safari" } });
+  assert.equal(r.headers.get("location"), "https://example.com/ios");
+  ok("device redirects android/ios");
+  r = await call("GET", "/device1",
+    { headers: { "User-Agent": "Mozilla/5.0 (iPhone) Instagram 300.0" } });
+  assert.equal(r.status, 200);
+  assert.match(r.text, /Open in your browser/); ok("in-app interstitial");
+  r = await call("POST", "/api/links", { body: {
+    url: "https://example.com/a", alias: "abtest1",
+    abVariantUrl: "https://example.com/b", abWeight: 100 } });
+  assert.equal(r.status, 201);
+  r = await call("GET", "/abtest1");
+  assert.equal(r.headers.get("location"), "https://example.com/b");
+  r = await call("GET", "/api/my/links/abtest1/stats");
+  assert.equal(r.json.byVariant[0].value, "B"); ok("A/B rotation to B + variant stats");
+  r = await call("POST", "/api/domains", { body: { domain: "go.brand.example" } });
+  assert.equal(r.status, 201);
+  assert.match(r.json.instructions.txt.value, /^sniplink-verify=/);
+  assert.equal(r.json.domain.verified, false); ok("custom domain add + TXT token");
+  r = await call("POST", "/api/links", { body: {
+    url: "https://example.com/x", alias: "domlink", customDomain: "go.brand.example" } });
+  assert.equal(r.status, 400); ok("unverified custom domain rejected for links");
+  r = await call("POST", "/api/bio", { body: { username: "freecreator",
+    bioTitle: "Free Creator", bioText: "Links", bioLinks: ["device1", "abtest1"] } });
+  assert.equal(r.status, 200); assert.match(r.json.bioUrl, /\/bio\/freecreator/);
+  cookie = "";
+  r = await call("GET", "/bio/freecreator");
+  assert.equal(r.status, 200);
+  assert.match(r.text, /Free Creator/);
+  assert.match(r.text, /device1/); ok("public bio page");
+  // admin sees abuse reports
+  await call("POST", "/api/auth/login",
+    { body: { email: "admin@example.com", password: "adminpass123" } });
+  r = await call("GET", "/api/admin/abuse-reports");
+  assert.equal(r.status, 200);
+  assert.ok(r.json.reports.some((x) => x.reason === "phishing"));
+  ok("admin abuse reports");
 
   console.log(`\nAll worker tests passed ✓ (${passed} checks)`);
 } catch (err) {

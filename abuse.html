@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Report abuse — SnipLink</title><link rel="canonical" href="https://sniplink.xyz/report-abuse"><link rel="icon" type="image/svg+xml" href="/logo.svg"><link rel="stylesheet" href="/styles.css?v=20261226b"></head>
+<body><header class="nav"><a class="brand" href="/"><img src="/logo.svg" alt="SnipLink logo" width="34" height="34"> SnipLink</a>
+<nav><a href="/pricing">Pricing</a> <a href="/features">Features</a> <a href="https://blog.sniplink.xyz">Blog</a></nav></header>
+<main class="wrap" style="max-width:760px">
+
+<h1>Report abuse</h1>
+<p>Found a SnipLink short link being used for phishing, malware, spam or fraud? Tell us and we will investigate and disable harmful links.</p>
+<form id="abuse-form" class="card">
+<label for="ab-url">Short link or destination URL</label>
+<input id="ab-url" required placeholder="https://sniplink.xyz/example">
+<label for="ab-reason">What is wrong with it?</label>
+<select id="ab-reason"><option value="phishing">Phishing</option><option value="malware">Malware</option><option value="spam">Spam</option><option value="fraud">Fraud / scam</option><option value="other">Other</option></select>
+<label for="ab-details">Details</label>
+<textarea id="ab-details" rows="4" placeholder="What happens when you open it?"></textarea>
+<label for="ab-email">Your email <span class="optional">(optional, for follow-up)</span></label>
+<input id="ab-email" type="email" placeholder="you@example.com">
+<div id="ab-msg"></div>
+<button class="primary" style="margin-top:14px;padding:13px 26px">Submit report</button>
+</form>
+<p class="hint">Prefer email? Write to <a href="mailto:support@sniplink.xyz">support@sniplink.xyz</a>. Never enter passwords or payment details on a page you reached through a suspicious link.</p>
+<script>
+document.getElementById('abuse-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById('ab-msg');
+  msg.innerHTML = '<p class="hint">Submitting…</p>';
+  try {
+    const r = await fetch('/api/report-abuse', { method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ url: document.getElementById('ab-url').value,
+        reason: document.getElementById('ab-reason').value,
+        details: document.getElementById('ab-details').value,
+        email: document.getElementById('ab-email').value }) });
+    const d = await r.json();
+    msg.innerHTML = r.ok ? '<p class="success">Thank you — report received. Reference: ' + d.id + '</p>'
+      : '<p class="error">' + (d.error || 'Could not submit. Email support@sniplink.xyz instead.') + '</p>';
+    if (r.ok) e.target.reset();
+  } catch { msg.innerHTML = '<p class="error">Could not submit. Email support@sniplink.xyz instead.</p>'; }
+});
+</script>
+
+</main>
+<footer class="footer"><p><strong>SnipLink</strong> is operated by Mishael Bassey. Support: <a href="mailto:support@sniplink.xyz">support@sniplink.xyz</a></p>
+<p><a href="/">Home</a> · <a href="/pricing">Pricing</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/refund">Refunds</a> · <a href="/report-abuse">Report abuse</a></p></footer>
+<script src="/consent.js?v=20261226b"></script></body></html>

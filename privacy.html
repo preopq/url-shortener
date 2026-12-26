@@ -1,25 +1,46 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Privacy Policy — SnipLink</title><link rel="icon" type="image/svg+xml" href="/logo.svg"><link rel="stylesheet" href="/styles.css?v=20261226"></head>
-<body><header class="nav"><a class="brand" href="/"><img src="/logo.svg" alt="SnipLink logo" width="34" height="34"> SnipLink</a></header>
+<title>Privacy Policy — SnipLink</title><link rel="canonical" href="https://sniplink.xyz/privacy"><link rel="icon" type="image/svg+xml" href="/logo.svg"><link rel="stylesheet" href="/styles.css?v=20261226b"></head>
+<body><header class="nav"><a class="brand" href="/"><img src="/logo.svg" alt="SnipLink logo" width="34" height="34"> SnipLink</a>
+<nav><a href="/pricing">Pricing</a> <a href="/features">Features</a> <a href="https://blog.sniplink.xyz">Blog</a></nav></header>
 <main class="wrap" style="max-width:760px">
+
 <h1>Privacy Policy</h1>
-<p><em>Last updated: 25 December 2026</em></p>
-<p>SnipLink ("we") provides a URL shortening service at sniplink.xyz. This policy explains what data we collect and why.</p>
+<p><em>Last updated: 26 December 2026</em></p>
+<p>SnipLink ("we"), operated by Mishael Bassey, provides a URL shortening service at sniplink.xyz. This policy explains what data we collect and why.</p>
 <h2>Data we collect</h2>
 <ul>
-<li><strong>Account data:</strong> your email address and a securely hashed password. If you sign in with Google, we receive your email address, name and Google account ID from Google; we never see your Google password.</li>
-<li><strong>Links:</strong> the URLs you shorten and the settings you choose (aliases, geo redirects, expiry, passwords for links).</li>
+<li><strong>Account data:</strong> your name, email address and a securely hashed password. If you sign in with Google, we receive your email address, name and Google account ID from Google; we never see your Google password.</li>
+<li><strong>Links:</strong> the URLs you shorten and the settings you choose (aliases, geo/device redirects, expiry, link passwords, custom domains, link-in-bio details).</li>
 <li><strong>Click analytics:</strong> when someone opens a short link we record the time, approximate location (country/region/city), referring site, campaign tags (UTM), device, browser and language. We do not store raw IP addresses; visitor identifiers are hashed.</li>
+<li><strong>Abuse reports:</strong> the link you report, your description and, if you provide it, your email address.</li>
 <li><strong>Payments:</strong> Premium payments are processed by Stripe or Paystack. We store the plan, amount and payment reference, never your card details.</li>
 </ul>
+<h2>Cookies and local storage</h2>
+<ul>
+<li><strong>Session cookie</strong> (<code>sniplink_session</code>, httpOnly, up to 30 days): keeps you signed in. Essential — the account area cannot work without it.</li>
+<li><strong>Sign-in state cookie</strong> (<code>sniplink_oauth_state</code>, httpOnly, 10 minutes): protects Google sign-in against forgery, then expires.</li>
+<li><strong>Consent choice</strong> (local storage <code>sniplink-cookie-consent</code>): remembers whether you accepted or declined the cookie banner.</li>
+<li><strong>Recent links</strong> (local storage <code>sniplink-recent</code>): your last guest short links, stored only in your browser.</li>
+</ul>
+<p>We do not use advertising or cross-site tracking cookies. Declining the banner does not stop the essential session cookie, which is only set when you sign in.</p>
 <h2>How we use data</h2>
-<p>To operate the service: create and redirect your links, show you click statistics, manage your plan, secure accounts, and prevent abuse (including banning links or accounts used for spam, phishing or malware).</p>
+<p>To operate the service: create and redirect your links, show you click statistics, manage your plan, secure accounts, check destinations for malware/phishing, and prevent abuse (including disabling links or accounts used for spam, phishing or malware).</p>
 <h2>Sharing</h2>
-<p>We do not sell personal data. Data is shared only with the providers needed to run SnipLink (hosting, payment processors, email delivery, and Google for sign-in), or where required by law.</p>
-<h2>Retention &amp; your rights</h2>
-<p>Account and link data is kept while your account is active. You can delete your links at any time, and you may request access to, correction of, or deletion of your personal data by contacting us.</p>
+<p>We do not sell personal data. Data is shared only with the providers needed to run SnipLink (hosting, payment processors, email delivery, Google for sign-in, and safety-check services that receive the destination URL/host being checked), or where required by law.</p>
+<h2>Retention</h2>
+<ul>
+<li><strong>Click events:</strong> kept for up to 12 months and capped at the most recent 1,000 events per link, whichever comes first; older events are deleted by scheduled cleanup. Aggregate click counts may be kept while the link exists.</li>
+<li><strong>Account and link data:</strong> kept while your account is active. Deleted links and their events are removed.</li>
+<li><strong>Abuse reports:</strong> kept for up to 12 months to investigate repeat abuse.</li>
+<li><strong>Payment records:</strong> kept as required for accounting and dispute handling.</li>
+</ul>
+<h2>Your rights</h2>
+<p>You can delete your links at any time. To request access to, correction of, or deletion of your personal data (including account deletion), email <a href="mailto:support@sniplink.xyz">support@sniplink.xyz</a> from your account email; we will respond within 30 days.</p>
 <h2>Contact</h2>
-<p>Questions about this policy: <a href="mailto:mishaelbassey7@gmail.com">mishaelbassey7@gmail.com</a></p>
-<p><a href="/">← Back to SnipLink</a> · <a href="/terms">Terms of Service</a></p>
-</main><script src="/consent.js?v=20261226"></script></body></html>
+<p>Questions about this policy: <a href="mailto:support@sniplink.xyz">support@sniplink.xyz</a></p>
+
+</main>
+<footer class="footer"><p><strong>SnipLink</strong> is operated by Mishael Bassey. Support: <a href="mailto:support@sniplink.xyz">support@sniplink.xyz</a></p>
+<p><a href="/">Home</a> · <a href="/pricing">Pricing</a> · <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/refund">Refunds</a> · <a href="/report-abuse">Report abuse</a></p></footer>
+<script src="/consent.js?v=20261226b"></script></body></html>
