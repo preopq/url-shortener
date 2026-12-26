@@ -2240,7 +2240,9 @@ async function consumeGoogleSessionFragment() {
   return true;
 }
 (async () => {
-  if (await consumeGoogleSessionFragment()) return;
-  await loadMe();
-  route();
+  try {
+    if (await consumeGoogleSessionFragment()) return;
+    await loadMe();
+    route();
+  } finally { document.documentElement.classList.remove("booting"); }
 })();

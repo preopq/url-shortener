@@ -286,3 +286,5 @@ details summary::-webkit-details-marker{display:none}
   .range-group{justify-content:center}
   .range-btn{flex:1;padding:8px 6px}
 }
+
+html.booting #app,html.booting #nav-auth{visibility:hidden}
