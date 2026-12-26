@@ -44,6 +44,7 @@ async function api(path, options = {}) {
   const token = getSessionToken();
   const res = await fetch(path, {
     credentials: "same-origin",
+    signal: options.signal || AbortSignal.timeout(8000),
     ...options,
     headers: { "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -1136,7 +1137,7 @@ function hydrateAdvancedStats(id) {
 }
 
 async function viewDashboard() {
-  if (!me) { navigate("/login"); return; }
+  if (!me) { if (hasLoggedInHint() || getSessionToken()) { app.innerHTML = "<p class=\"hint\">Loading your links…</p>"; return; } navigate("/login"); return; }
   const pro = hasPro(), biz = hasBusiness();
   const lockPro = pro ? "" : "disabled";
   const lockBiz = biz ? "" : "disabled";
@@ -1913,7 +1914,7 @@ async function loadApiKeys() {
 
 // ---------- admin ----------
 async function viewAdmin() {
-  if (!me) { navigate("/login"); return; }
+  if (!me) { if (hasLoggedInHint() || getSessionToken()) { app.innerHTML = "<p class=\"hint\">Loading admin panel…</p>"; return; } navigate("/login"); return; }
   if (me.role !== "admin") {
     app.innerHTML = `<section class="card narrow">${errorBox("Admins only.")}</section>`;
     return;
@@ -2245,8 +2246,18 @@ async function consumeGoogleSessionFragment() {
 }
 (async () => {
   try {
-    if (await consumeGoogleSessionFragment()) return;
-    await loadMe();
+    if (location.hash.startsWith("#session=")) {
+      if (await consumeGoogleSessionFragment()) return;
+    }
+    // Paint immediately from cached profile (or logged-out), then refresh
+    // auth in background — never block rendering on /api/me.
+    try { const c = JSON.parse(localStorage.getItem("sniplink-me") || "null");
+      if (c && getSessionToken()) me = c; } catch {}
+    renderNav();
     route();
+    document.documentElement.classList.remove("booting");
+    const before = me && me.id;
+    await loadMe();
+    if ((me && me.id) !== before || ["/admin","/dashboard","/login"].includes(location.pathname)) route();
   } finally { document.documentElement.classList.remove("booting"); }
 })();
