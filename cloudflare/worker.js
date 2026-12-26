@@ -310,14 +310,23 @@ function parseCookies(request) {
 }
 function sessionCookie(url, token, maxAgeDays) {
   const secure = url.protocol === "https:" ? "; Secure" : "";
-  return `sniplink_session=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAgeDays * 86400}${secure}`;
+  return `sniplink_session=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${Math.max(0, Math.floor(maxAgeDays * 86400))}${secure}`;
 }
 async function createSession(env, url, userId) {
   const token = randomHex(32);
   await env.DB.prepare(
     "INSERT OR REPLACE INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
     .bind(await sha256(token), userId, now() + SESSION_DAYS * 86400000).run();
-  return sessionCookie(url, token, SESSION_DAYS);
+  return { token, cookie: sessionCookie(url, token, SESSION_DAYS) };
+}
+async function lookupSession(env, token) {
+  if (!/^[a-f0-9]{64}$/i.test(String(token || ""))) return null;
+  const session = await env.DB.prepare(
+    "SELECT user_id, expires_at FROM sessions WHERE token_hash = ?")
+    .bind(await sha256(token)).first();
+  if (!session || session.expires_at < now()) return null;
+  const user = await getUserById(env, session.user_id);
+  return user ? { user, expiresAt: session.expires_at } : null;
 }
 async function currentUser(env, request) {
   const apiKey = request.headers.get("x-api-key");
@@ -327,13 +336,8 @@ async function currentUser(env, request) {
       if ((user.apiKeys || []).some((k) => k.hash === keyHash)) return user;
     return null;
   }
-  const token = parseCookies(request).sniplink_session;
-  if (!token) return null;
-  const session = await env.DB.prepare(
-    "SELECT user_id, expires_at FROM sessions WHERE token_hash = ?")
-    .bind(await sha256(token)).first();
-  if (!session || session.expires_at < now()) return null;
-  return getUserById(env, session.user_id);
+  const found = await lookupSession(env, parseCookies(request).sniplink_session);
+  return found ? found.user : null;
 }
 // ---------- plans: free < pro < business < enterprise ----------
 const PLAN_RANK = { free: 0, pro: 1, business: 2, enterprise: 3 };
@@ -1430,9 +1434,14 @@ async function handle(request, env) {
     }
     await recordLogin(env, request, url, user, "google");
     await saveUser(env, user);
-    const cookie = await createSession(env, url, user.id);
+    const { token, cookie } = await createSession(env, url, user.id);
+    // iOS Safari may discard a cookie set on the cross-site OAuth redirect
+    // chain, so also hand the session token to the app in the URL fragment
+    // (never sent to the server or logged); app.js exchanges it same-origin
+    // via POST /api/auth/session, which re-sets the cookie on a fetch.
+    const next = user.role === "admin" ? "/admin" : "/dashboard";
     return redirect(
-      `${originOf(env, url)}/${user.role === "admin" ? "admin" : "dashboard"}`, cookie);
+      `${originOf(env, url)}/login?google=1#session=${token}&next=${next}`, cookie);
   }
   // Manual sign-up requires email verification: start -> code emailed -> verify creates account.
   if ((pathname === "/api/auth/register" || pathname === "/api/auth/register/start") && method === "POST") {
@@ -1524,7 +1533,7 @@ async function handle(request, env) {
     await claimTeamInvites(env, user);
     await recordLogin(env, request, url, user, "signup");
     await saveUser(env, user);
-    const cookie = await createSession(env, url, user.id);
+    const { cookie } = await createSession(env, url, user.id);
     return json(201, { user: publicUser(user) }, { "Set-Cookie": cookie });
   }
   if (pathname === "/api/auth/login" && method === "POST") {
@@ -1543,7 +1552,7 @@ async function handle(request, env) {
     }
     await recordLogin(env, request, url, user, "password");
     await saveUser(env, user);
-    const cookie = await createSession(env, url, user.id);
+    const { cookie } = await createSession(env, url, user.id);
     return json(200, { user: publicUser(user) }, { "Set-Cookie": cookie });
   }
   if (pathname === "/api/auth/login/2fa" && method === "POST") {
@@ -1588,7 +1597,7 @@ async function handle(request, env) {
     await claimTeamInvites(env, user);
     await recordLogin(env, request, url, user, challenge.method + "+2fa");
     await saveUser(env, user);
-    const cookie = await createSession(env, url, user.id);
+    const { cookie } = await createSession(env, url, user.id);
     return json(200, { user: publicUser(user),
       backupCodesRemaining: backupCodesRemaining(user) },
       { "Set-Cookie": cookie });
@@ -1599,10 +1608,37 @@ async function handle(request, env) {
       .bind(await sha256(token)).run();
     return json(200, { ok: true }, { "Set-Cookie": sessionCookie(url, "", 0) });
   }
+  if (pathname === "/api/auth/session" && method === "POST") {
+    // Same-origin exchange of the Google sign-in fragment token: validates
+    // the session and re-sets the cookie on this fetch response, which
+    // Safari persists even when it dropped the OAuth-redirect cookie.
+    if (rateLimited("session:" + clientIp(request), 20, 900000))
+      return fail(429, "Too many attempts. Try again later.");
+    const body = await readBody(request);
+    const token = String(body.token || "");
+    const found = await lookupSession(env, token);
+    if (!found) return fail(401, "This sign-in session is invalid or has expired. Log in again.");
+    if (found.user.banned) return fail(403, "This account has been banned.");
+    await claimTeamInvites(env, found.user);
+    await env.DB.prepare(
+      "UPDATE sessions SET expires_at = ? WHERE token_hash = ?")
+      .bind(now() + SESSION_DAYS * 86400000, await sha256(token)).run();
+    return json(200, { user: publicUser(found.user) },
+      { "Set-Cookie": sessionCookie(url, token, SESSION_DAYS) });
+  }
   if (pathname === "/api/me" && method === "GET") {
     const me = await currentUser(env, request);
     if (me) await claimTeamInvites(env, me);
-    return json(200, { user: publicUser(me) });
+    // Re-set the session cookie on a same-origin response so Safari keeps
+    // it (sliding persistence); lifetime matches the stored session expiry.
+    let headers;
+    if (me && !me.banned && !request.headers.get("x-api-key")) {
+      const token = parseCookies(request).sniplink_session;
+      const found = await lookupSession(env, token);
+      if (found) headers = { "Set-Cookie": sessionCookie(url, token,
+        (found.expiresAt - now()) / 86400000) };
+    }
+    return json(200, { user: publicUser(me) }, headers);
   }
   if (pathname === "/api/auth/forgot" && method === "POST") {
     if (rateLimited("forgot:" + clientIp(request), 10, 3600000))

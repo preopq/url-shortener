@@ -92,7 +92,12 @@ create an OAuth client ID (Web application), add authorised redirect URI
 `https://YOUR-DOMAIN/api/auth/google/callback`, then set `GOOGLE_CLIENT_ID`
 and `GOOGLE_CLIENT_SECRET`. The "Continue with Google" button appears on the
 login/sign-up pages automatically. Google accounts are matched by email, so
-existing users keep their links.
+existing users keep their links. The OAuth callback redirects to
+`/login?google=1#session=<token>&next=/dashboard` (fragment, never sent to
+the server) and the app exchanges the token via `POST /api/auth/session`
+same-origin to re-set the session cookie — this keeps sign-in working on
+iOS Safari, which may discard cookies set on the cross-site redirect chain.
+`GET /api/me` also refreshes the session cookie on each load.
 
 ## API
 

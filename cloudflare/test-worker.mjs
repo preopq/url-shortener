@@ -516,6 +516,27 @@ assert.equal(r.json.pro.prices.monthly.usd, 7);
   assert.equal(r.status, 200); assert.ok(r.json.user);
   assert.equal(r.json.requires2fa, undefined); ok("login normal after 2fa off");
 
+  // Google fragment-session exchange (iOS Safari cookie persistence):
+  // simulate Safari dropping the OAuth-redirect cookie, then exchange token.
+  const sessionToken = cookie.split("=")[1];
+  assert.match(sessionToken, /^[a-f0-9]{64}$/);
+  cookie = "";
+  r = await call("POST", "/api/auth/session", { body: { token: "0".repeat(64) } });
+  assert.equal(r.status, 401); ok("session exchange invalid token rejected");
+  r = await call("POST", "/api/auth/session", { body: { token: "not-a-token" } });
+  assert.equal(r.status, 401); ok("session exchange malformed token rejected");
+  r = await call("POST", "/api/auth/session", { body: { token: sessionToken } });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.user.email, "mate@example.com");
+  const exchanged = r.headers.get("set-cookie") || "";
+  assert.ok(exchanged.includes(`sniplink_session=${sessionToken}`));
+  assert.match(exchanged, /HttpOnly; Path=\/; SameSite=Lax; Max-Age=2592000; Secure/);
+  ok("session exchange valid token re-sets cookie");
+  r = await call("GET", "/api/me");
+  assert.equal(r.json.user.email, "mate@example.com");
+  assert.match(r.headers.get("set-cookie") || "", /sniplink_session=/);
+  ok("/api/me refreshes session cookie");
+
   console.log(`\nAll worker tests passed ✓ (${passed} checks)`);
 } catch (err) {
   console.error("\nWORKER TEST FAILED:", err);

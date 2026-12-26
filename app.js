@@ -2149,4 +2149,44 @@ function route() {
 })();
 
 window.addEventListener("hashchange", route);
-loadMe().then(route);
+
+// Google sign-in handoff: the OAuth callback redirects to
+// /login?google=1#session=<token>&next=/dashboard because iOS Safari may
+// discard the session cookie set on the cross-site redirect chain. The
+// fragment is never sent to the server; strip it from the URL immediately,
+// then exchange the token same-origin so the cookie is re-set on a fetch
+// response, which Safari persists.
+async function consumeGoogleSessionFragment() {
+  if (!location.hash.startsWith("#session=")) return false;
+  const params = new URLSearchParams(location.hash.slice(1));
+  const token = params.get("session") || "";
+  const nextParam = params.get("next") || "";
+  const next = (nextParam === "/admin" || nextParam === "/dashboard")
+    ? nextParam : "/dashboard";
+  history.replaceState(null, "", "/login?google=1");
+  app.innerHTML = `<section class="card narrow" style="text-align:center">
+    <h1 class="page">Signing you in…</h1>
+    <p class="hint">One moment while we finish your Google sign-in.</p>
+  </section>`;
+  try {
+    const data = await api("/api/auth/session",
+      { method: "POST", body: { token } });
+    me = data.user;
+    renderNav();
+    history.replaceState(null, "", next);
+    route();
+  } catch {
+    await loadMe();
+    history.replaceState(null, "", "/login");
+    route();
+    const slot = document.getElementById("form-error");
+    if (slot) slot.innerHTML = errorBox(
+      "Google sign-in didn't finish. Please try again.");
+  }
+  return true;
+}
+(async () => {
+  if (await consumeGoogleSessionFragment()) return;
+  await loadMe();
+  route();
+})();

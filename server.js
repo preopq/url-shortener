@@ -236,13 +236,21 @@ function parseCookies(req) {
 }
 function sessionCookie(req, token, maxAgeDays) {
   const secure = (req.headers["x-forwarded-proto"] === "https") ? "; Secure" : "";
-  return `sniplink_session=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${maxAgeDays * 86400}${secure}`;
+  return `sniplink_session=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${Math.max(0, Math.floor(maxAgeDays * 86400))}${secure}`;
 }
 function createSession(req, res, userId) {
   const token = crypto.randomBytes(32).toString("hex");
   db.sessions[sha256(token)] = { userId, createdAt: now(),
     expiresAt: now() + SESSION_DAYS * 86400000 };
   res.setHeader("Set-Cookie", sessionCookie(req, token, SESSION_DAYS));
+  return token;
+}
+function lookupSession(token) {
+  if (!/^[a-f0-9]{64}$/i.test(String(token || ""))) return null;
+  const session = db.sessions[sha256(token)];
+  if (!session || session.expiresAt < now()) return null;
+  const user = db.users[session.userId];
+  return user ? { user, expiresAt: session.expiresAt } : null;
 }
 function currentUser(req) {
   // API key (premium) or session cookie
@@ -254,11 +262,8 @@ function currentUser(req) {
     }
     return null;
   }
-  const token = parseCookies(req).sniplink_session;
-  if (!token) return null;
-  const session = db.sessions[sha256(token)];
-  if (!session || session.expiresAt < now()) return null;
-  return db.users[session.userId] || null;
+  const found = lookupSession(parseCookies(req).sniplink_session);
+  return found ? found.user : null;
 }
 
 // ---------- plans: free < pro < business < enterprise ----------
@@ -1274,10 +1279,13 @@ const server = http.createServer(async (req, res) => {
         return res.end();
       }
       await recordLogin(req, user, "google");
-      createSession(req, res, user.id);
+      const token = createSession(req, res, user.id);
       persist();
+      // Fragment handoff for iOS Safari (see worker.js): app.js exchanges
+      // the token same-origin via POST /api/auth/session to re-set cookie.
+      const next = user.role === "admin" ? "/admin" : "/dashboard";
       res.writeHead(302, { Location:
-        `${originOf(req)}/${user.role === "admin" ? "admin" : "dashboard"}` });
+        `${originOf(req)}/login?google=1#session=${token}&next=${next}` });
       return res.end();
     }
     // Manual sign-up requires email verification: start -> code emailed -> verify creates account.
@@ -1422,9 +1430,32 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
 
+    if (pathname === "/api/auth/session" && method === "POST") {
+      if (rateLimited("session:" + clientIp(req), 20, 900000))
+        return fail(res, 429, "Too many attempts. Try again later.");
+      const body = await readBody(req);
+      const token = String(body.token || "");
+      const found = lookupSession(token);
+      if (!found)
+        return fail(res, 401, "This sign-in session is invalid or has expired. Log in again.");
+      if (found.user.banned)
+        return fail(res, 403, "This account has been banned.");
+      claimTeamInvites(found.user);
+      db.sessions[sha256(token)].expiresAt = now() + SESSION_DAYS * 86400000;
+      res.setHeader("Set-Cookie", sessionCookie(req, token, SESSION_DAYS));
+      persist();
+      return sendJson(res, 200, { user: publicUser(found.user) });
+    }
+
     if (pathname === "/api/me" && method === "GET") {
       const user = currentUser(req);
       if (user) claimTeamInvites(user);
+      if (user && !user.banned && !req.headers["x-api-key"]) {
+        const token = parseCookies(req).sniplink_session;
+        const found = lookupSession(token);
+        if (found) res.setHeader("Set-Cookie", sessionCookie(req, token,
+          (found.expiresAt - now()) / 86400000));
+      }
       return sendJson(res, 200, { user: publicUser(user) });
     }
 

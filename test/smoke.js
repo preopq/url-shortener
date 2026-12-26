@@ -478,6 +478,27 @@ assert.match(checkout.json.error, /not configured/);
     assert.ok(plainLogin.json.user);
     assert.equal(plainLogin.json.requires2fa, undefined);
 
+    // Google fragment-session exchange (iOS Safari cookie persistence)
+    const sessionToken = cookie.split("=")[1];
+    assert.match(sessionToken, /^[a-f0-9]{64}$/);
+    cookie = "";
+    let sess = await call(base, "POST", "/api/auth/session",
+      { token: "0".repeat(64) });
+    assert.equal(sess.status, 401);
+    sess = await call(base, "POST", "/api/auth/session", { token: "nope" });
+    assert.equal(sess.status, 401);
+    sess = await call(base, "POST", "/api/auth/session",
+      { token: sessionToken });
+    assert.equal(sess.status, 200);
+    assert.equal(sess.json.user.email, "free2@example.com");
+    const exchanged = sess.headers.get("set-cookie") || "";
+    assert.ok(exchanged.includes(`sniplink_session=${sessionToken}`));
+    assert.match(exchanged, /HttpOnly; Path=\/; SameSite=Lax; Max-Age=2592000/);
+    assert.ok(cookie.includes("sniplink_session"));
+    const meAfter = await call(base, "GET", "/api/me");
+    assert.equal(meAfter.json.user.email, "free2@example.com");
+    assert.match(meAfter.headers.get("set-cookie") || "", /sniplink_session=/);
+
     console.log("All smoke tests passed ✓");
   } finally {
     server.close();
