@@ -16,7 +16,6 @@ database_id = "cf03f9f8-c055-4d84-b62d-60207f3780c2"
 
 [vars]
 BASE_URL = "https://sniplink.xyz"
-ADMIN_EMAIL = "mishaelbassey7@gmail.com"
 
 [[routes]]
 pattern = "sniplink.xyz"
