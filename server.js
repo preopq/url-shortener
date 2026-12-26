@@ -67,6 +67,7 @@ db.payments = db.payments || [];
 db.pendingSignups = db.pendingSignups || {};
 db.abuseReports = db.abuseReports || [];
 db.customDomains = db.customDomains || {};
+db.twoFactorChallenges = db.twoFactorChallenges || {};
 
 function persist() {
   fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
@@ -316,6 +317,8 @@ function publicUser(user) {
     username: user.username || null, bioTitle: user.bioTitle || null,
     bioText: user.bioText || null, bioLinks: user.bioLinks || [],
     teamOf: user.teamOf || null,
+    twoFactorEnabled: !!user.totpEnabled,
+    lastLogin: user.lastLogin || null,
     workspaceOwnerId: (user.teamOf && user.teamOf.ownerId) || user.id };
 }
 function findUserByEmail(email) {
@@ -638,6 +641,159 @@ async function sendEmail(to, subject, html) {
       to, subject, html }),
   });
   return res.ok;
+}
+
+// ---------- account security: TOTP 2FA + suspicious-login alerts ----------
+const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+function base32Encode(buf) {
+  let bits = 0, val = 0, out = "";
+  for (const b of buf) { val = (val << 8) | b; bits += 8;
+    while (bits >= 5) { out += BASE32[(val >>> (bits - 5)) & 31]; bits -= 5; } }
+  if (bits > 0) out += BASE32[(val << (5 - bits)) & 31];
+  return out;
+}
+function base32Decode(s) {
+  const clean = String(s || "").toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0, val = 0; const out = [];
+  for (const ch of clean) { val = (val << 5) | BASE32.indexOf(ch); bits += 5;
+    if (bits >= 8) { out.push((val >>> (bits - 8)) & 255); bits -= 8; } }
+  return Buffer.from(out);
+}
+function totpCode(secret, counter) {
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(counter));
+  const digest = crypto.createHmac("sha1", base32Decode(secret))
+    .update(msg).digest();
+  const offset = digest[digest.length - 1] & 15;
+  const binary = ((digest[offset] & 127) << 24) |
+    ((digest[offset + 1] & 255) << 16) | ((digest[offset + 2] & 255) << 8) |
+    (digest[offset + 3] & 255);
+  return String(binary % 1000000).padStart(6, "0");
+}
+function verifyTotp(secret, code) {
+  const clean = String(code || "").replace(/\s/g, "");
+  if (!secret || !/^\d{6}$/.test(clean)) return false;
+  const counter = Math.floor(now() / 30000);
+  for (const drift of [-1, 0, 1]) {
+    const expected = totpCode(secret, counter + drift);
+    if (crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(clean)))
+      return true;
+  }
+  return false;
+}
+const backupCodeHash = (user, code) =>
+  sha256(user.id + ":" + String(code).toUpperCase().replace(/[^A-Z0-9]/g, ""));
+function makeBackupCodes(user) {
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const codes = [];
+  user.backupCodes = [];
+  for (let i = 0; i < 8; i++) {
+    let raw = "";
+    for (const b of crypto.randomBytes(8)) raw += chars[b % chars.length];
+    const code = raw.slice(0, 4) + "-" + raw.slice(4);
+    codes.push(code);
+    user.backupCodes.push({ hash: backupCodeHash(user, code), usedAt: null });
+  }
+  return codes;
+}
+function consumeBackupCode(user, code) {
+  const hash = backupCodeHash(user, code);
+  const entry = (user.backupCodes || []).find((c) => !c.usedAt &&
+    c.hash.length === hash.length &&
+    crypto.timingSafeEqual(Buffer.from(c.hash), Buffer.from(hash)));
+  if (!entry) return false;
+  entry.usedAt = now();
+  return true;
+}
+function verifySecondFactor(user, code) {
+  return verifyTotp(user.totpSecret, code) || consumeBackupCode(user, code);
+}
+const backupCodesRemaining = (user) =>
+  (user.backupCodes || []).filter((c) => !c.usedAt).length;
+function twoFactorStatus(user) {
+  return { enabled: !!user.totpEnabled,
+    pending: !!user.totpPendingSecret && !user.totpEnabled,
+    enabledAt: user.totpEnabledAt || null,
+    backupCodesRemaining: backupCodesRemaining(user),
+    hasPassword: !!user.passwordHash,
+    lastLogin: user.lastLogin || null,
+    knownLogins: (user.knownLogins || []).slice(0, 10).map((k) => ({
+      country: k.country, city: k.city, region: k.region,
+      device: k.device, browser: k.browser, os: k.os,
+      firstSeen: k.firstSeen, lastSeen: k.lastSeen })) };
+}
+function createTwoFactorChallenge(user, method) {
+  const token = crypto.randomBytes(32).toString("hex");
+  db.twoFactorChallenges[sha256(token)] = { userId: user.id, method,
+    attempts: 0, createdAt: now(), expiresAt: now() + 5 * 60000 };
+  persist();
+  return token;
+}
+function maskIp(ip) {
+  const s = String(ip || "");
+  const v4 = s.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  if (v4) return `${v4[1]}.${v4[2]}.x.x`;
+  if (s.includes(":")) return s.split(":").slice(0, 2).join(":") + ":…";
+  return s ? "hidden" : "unknown";
+}
+// Security alert email. Fail-open: never block auth on email problems.
+async function sendSecurityAlert(user, subject, heading, lines, origin) {
+  try {
+    const when = new Date().toUTCString();
+    await sendEmail(user.email, subject,
+      `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:auto">` +
+      `<h2>${escapeHtml(heading)}</h2>` +
+      `<p>Hi ${escapeHtml(user.name || "there")},</p>` +
+      lines.map((l) => `<p>${l}</p>`).join("") +
+      `<p>Time: ${when}</p>` +
+      `<p>If this was you, no action is needed. If it wasn't, ` +
+      `<a href="${origin}/forgot">reset your password</a> now, turn on ` +
+      `two-factor authentication in your dashboard account security section, ` +
+      `and contact <a href="mailto:support@sniplink.xyz">support@sniplink.xyz</a>.</p>` +
+      `<p>— SnipLink security</p></div>`);
+  } catch { /* fail open */ }
+}
+// Record a successful login context; email on new country / device-browser
+// combo (never on the first recorded login). Raw IPs are never stored.
+async function recordLogin(req, user, method) {
+  try {
+    const geo = await getGeo(req);
+    const ua = parseUserAgent(req.headers["user-agent"]);
+    const ip = clientIp(req);
+    const ctx = { country: geo.country || null, city: geo.city || null,
+      region: geo.region || null, ...ua };
+    const known = user.knownLogins || [];
+    const isFirst = known.length === 0 && !user.lastLogin;
+    const knownCountries = known.map((k) => k.country).filter(Boolean);
+    const newCountry = !!ctx.country && knownCountries.length > 0 &&
+      !knownCountries.includes(ctx.country);
+    const newDevice = known.length > 0 && !known.some((k) =>
+      k.device === ctx.device && k.browser === ctx.browser && k.os === ctx.os);
+    const fingerprint = sha256([ctx.country, ctx.device, ctx.browser, ctx.os]
+      .join("|")).slice(0, 32);
+    const existing = known.find((k) => k.fingerprint === fingerprint);
+    if (existing) { existing.lastSeen = now(); existing.city = ctx.city;
+      existing.region = ctx.region; existing.count = (existing.count || 1) + 1;
+      existing.ipHash = ip ? sha256(IP_SALT + ip).slice(0, 32) : null; }
+    else known.unshift({ fingerprint, ...ctx, firstSeen: now(),
+      lastSeen: now(), count: 1,
+      ipHash: ip ? sha256(IP_SALT + ip).slice(0, 32) : null });
+    known.sort((a, b) => b.lastSeen - a.lastSeen);
+    user.knownLogins = known.slice(0, 20);
+    user.lastLogin = { at: now(), ...ctx, method };
+    if (!isFirst && (newCountry || newDevice)) {
+      const where = [ctx.city, ctx.region, ctx.country].filter(Boolean)
+        .join(", ") || "Unknown location";
+      await sendSecurityAlert(user, "New sign-in to SnipLink",
+        "New sign-in to your SnipLink account",
+        [`We noticed a sign-in from a ${newCountry ? "new country" : "new device or browser"}.`,
+         `Location: <strong>${escapeHtml(where)}</strong><br>` +
+         `Device: <strong>${escapeHtml(ctx.device)} · ${escapeHtml(ctx.browser)} on ${escapeHtml(ctx.os)}</strong><br>` +
+         `IP address: <strong>${escapeHtml(maskIp(ip))}</strong><br>` +
+         `Sign-in method: <strong>${escapeHtml(method)}</strong>`],
+        originOf(req));
+    }
+  } catch { /* fail open: login must not break on alerting */ }
 }
 
 // ---------- payments (USD via Stripe; Paystack dormant) ----------
@@ -1111,6 +1267,13 @@ const server = http.createServer(async (req, res) => {
       } else if (!user.googleId) user.googleId = profile.sub;
       if (user.banned) return fail(res, 403, "This account has been banned.");
       claimTeamInvites(user);
+      if (user.totpEnabled) {
+        const challenge = createTwoFactorChallenge(user, "google");
+        res.writeHead(302, { Location:
+          `${originOf(req)}/login?challenge=${challenge}` });
+        return res.end();
+      }
+      await recordLogin(req, user, "google");
       createSession(req, res, user.id);
       persist();
       res.writeHead(302, { Location:
@@ -1195,6 +1358,7 @@ const server = http.createServer(async (req, res) => {
       db.users[user.id] = user;
       delete db.pendingSignups[email];
       claimTeamInvites(user);
+      await recordLogin(req, user, "signup");
       createSession(req, res, user.id);
       persist();
       return sendJson(res, 201, { user: publicUser(user) });
@@ -1208,9 +1372,46 @@ const server = http.createServer(async (req, res) => {
         return fail(res, 401, "Wrong email or password.");
       if (user.banned) return fail(res, 403, "This account has been banned.");
       claimTeamInvites(user);
+      if (user.totpEnabled) {
+        const challenge = createTwoFactorChallenge(user, "password");
+        return sendJson(res, 200, { requires2fa: true, challenge,
+          expiresInSeconds: 300,
+          message: "Enter the 6-digit code from your authenticator app, or a backup code." });
+      }
+      await recordLogin(req, user, "password");
       createSession(req, res, user.id);
       persist();
       return sendJson(res, 200, { user: publicUser(user) });
+    }
+    if (pathname === "/api/auth/login/2fa" && method === "POST") {
+      if (rateLimited("login2fa:" + clientIp(req), 10, 900000))
+        return fail(res, 429, "Too many attempts. Try again later.");
+      const body = await readBody(req);
+      const key = sha256(String(body.challenge || ""));
+      const challenge = db.twoFactorChallenges[key];
+      if (!challenge || challenge.expiresAt < now()) {
+        if (challenge) { delete db.twoFactorChallenges[key]; persist(); }
+        return fail(res, 401, "This sign-in attempt has expired. Log in again.");
+      }
+      const user = db.users[challenge.userId];
+      if (!user || !user.totpEnabled) {
+        delete db.twoFactorChallenges[key]; persist();
+        return fail(res, 401, "This sign-in attempt is no longer valid. Log in again.");
+      }
+      if (user.banned) return fail(res, 403, "This account has been banned.");
+      if (!verifySecondFactor(user, body.code)) {
+        challenge.attempts++;
+        if (challenge.attempts >= 5) delete db.twoFactorChallenges[key];
+        persist();
+        return fail(res, 401, "Incorrect code. Check your authenticator app and try again.");
+      }
+      delete db.twoFactorChallenges[key];
+      claimTeamInvites(user);
+      await recordLogin(req, user, challenge.method + "+2fa");
+      createSession(req, res, user.id);
+      persist();
+      return sendJson(res, 200, { user: publicUser(user),
+        backupCodesRemaining: backupCodesRemaining(user) });
     }
 
     if (pathname === "/api/auth/logout" && method === "POST") {
@@ -1263,7 +1464,13 @@ const server = http.createServer(async (req, res) => {
       delete db.resets[sha256(String(body.token))];
       for (const [k, s] of Object.entries(db.sessions))
         if (s.userId === user.id) delete db.sessions[k];
+      for (const [k, c] of Object.entries(db.twoFactorChallenges))
+        if (c.userId === user.id) delete db.twoFactorChallenges[k];
       persist();
+      await sendSecurityAlert(user, "Your SnipLink password was changed",
+        "Your SnipLink password was changed",
+        ["Your password was just reset and all existing sessions were signed out."],
+        originOf(req));
       return sendJson(res, 200, { ok: true });
     }
 
@@ -1314,6 +1521,76 @@ const server = http.createServer(async (req, res) => {
       if (user.banned) { fail(res, 403, "This account has been banned."); return false; }
       return true;
     };
+
+    // ----- account security (2FA; browser session only, not API keys) -----
+    if (pathname.startsWith("/api/account/2fa")) {
+      if (!requireUser()) return;
+      if (req.headers["x-api-key"])
+        return fail(res, 403, "Two-factor settings need a browser session, not an API key.");
+      if (pathname === "/api/account/2fa" && method === "GET")
+        return sendJson(res, 200, twoFactorStatus(user));
+      if (rateLimited("2fa:" + user.id, 20, 3600000))
+        return fail(res, 429, "Too many two-factor requests. Try again later.");
+      const body = await readBody(req).catch(() => ({}));
+      if (pathname === "/api/account/2fa/setup" && method === "POST") {
+        if (user.totpEnabled)
+          return fail(res, 409, "Two-factor authentication is already on. Disable it first to set up a new authenticator.");
+        const secret = base32Encode(crypto.randomBytes(20));
+        user.totpPendingSecret = secret;
+        user.totpPendingAt = now();
+        persist();
+        const label = encodeURIComponent("SnipLink:" + user.email);
+        const otpauthUrl = `otpauth://totp/${label}?secret=${secret}` +
+          `&issuer=SnipLink&algorithm=SHA1&digits=6&period=30`;
+        return sendJson(res, 200, { secret,
+          manualKey: secret.replace(/(.{4})/g, "$1 ").trim(),
+          otpauthUrl, issuer: "SnipLink", account: user.email,
+          message: "Add this key to your authenticator app, then enter a 6-digit code to turn 2FA on." });
+      }
+      if (pathname === "/api/account/2fa/enable" && method === "POST") {
+        if (user.totpEnabled)
+          return fail(res, 409, "Two-factor authentication is already on.");
+        if (!user.totpPendingSecret ||
+            now() - (user.totpPendingAt || 0) > 30 * 60000)
+          return fail(res, 400, "Start two-factor setup again — the setup key has expired.");
+        if (!verifyTotp(user.totpPendingSecret, body.code))
+          return fail(res, 401, "Incorrect code. Check your authenticator app and try again.");
+        user.totpSecret = user.totpPendingSecret;
+        user.totpPendingSecret = null; user.totpPendingAt = null;
+        user.totpEnabled = true; user.totpEnabledAt = now();
+        const backupCodes = makeBackupCodes(user);
+        persist();
+        await sendSecurityAlert(user,
+          "Two-factor authentication turned on for SnipLink",
+          "Two-factor authentication is on",
+          ["An authenticator app is now required to sign in to your account."],
+          originOf(req));
+        return sendJson(res, 200, { enabled: true, backupCodes,
+          message: "Save these backup codes somewhere safe. Each works once if you lose your authenticator." });
+      }
+      if (pathname === "/api/account/2fa/disable" && method === "POST") {
+        if (!user.totpEnabled)
+          return fail(res, 400, "Two-factor authentication is not on.");
+        const byPassword = !!body.password && !!user.passwordHash &&
+          verifyPassword(String(body.password), user.passwordHash);
+        const byCode = !!body.code && verifySecondFactor(user, body.code);
+        if (!byPassword && !byCode)
+          return fail(res, 401, "Enter your password or a valid authenticator / backup code to turn 2FA off.");
+        user.totpSecret = null; user.totpPendingSecret = null;
+        user.totpPendingAt = null; user.totpEnabled = false;
+        user.totpEnabledAt = null; user.backupCodes = [];
+        for (const [k, c] of Object.entries(db.twoFactorChallenges))
+          if (c.userId === user.id) delete db.twoFactorChallenges[k];
+        persist();
+        await sendSecurityAlert(user,
+          "Two-factor authentication turned off for SnipLink",
+          "Two-factor authentication was turned off",
+          ["Your account now signs in with password or Google only."],
+          originOf(req));
+        return sendJson(res, 200, { enabled: false });
+      }
+      return fail(res, 404, "Not found.");
+    }
 
     if (pathname === "/api/links" && method === "POST") {
       if (!requireUser()) return;

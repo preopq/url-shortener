@@ -1,15 +1,18 @@
 // Node test harness for worker.js with in-memory mock D1 + ASSETS.
 import assert from "node:assert";
+import crypto from "node:crypto";
 import worker from "./worker.js";
 
 // ---- mock D1: supports the SQL patterns worker.js uses ----
 function mockD1() {
   const tables = { users: new Map(), links: new Map(), sessions: new Map(),
     resets: new Map(), payments: new Map(), pending_signups: new Map(),
-    abuse_reports: new Map(), custom_domains: new Map() };
+    abuse_reports: new Map(), custom_domains: new Map(),
+    two_factor_challenges: new Map() };
   const pk = { users: "id", links: "alias", sessions: "token_hash",
     resets: "token_hash", payments: "id", pending_signups: "email",
-    abuse_reports: "id", custom_domains: "domain" };
+    abuse_reports: "id", custom_domains: "domain",
+    two_factor_challenges: "token_hash" };
   function run(sql, params) {
     if (/^CREATE TABLE/i.test(sql.trim())) return { rows: [] };
     let u = sql.match(/UPDATE (\w+) SET (.+?) WHERE (\w+) = \?/i);
@@ -91,6 +94,23 @@ async function call(method, path, { body, headers = {}, cf, host } = {}) {
   try { json = JSON.parse(text); } catch { /* html */ }
   return { status: res.status, json, text, headers: res.headers };
 }
+
+
+function totpNow(secret, drift = 0) {
+  const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0, val = 0; const bytes = [];
+  for (const ch of secret) { val = (val << 5) | B32.indexOf(ch); bits += 5;
+    if (bits >= 8) { bytes.push((val >>> (bits - 8)) & 255); bits -= 8; } }
+  const counter = Math.floor(Date.now() / 30000) + drift;
+  const msg = Buffer.alloc(8); msg.writeBigUInt64BE(BigInt(counter));
+  const digest = crypto.createHmac("sha1", Buffer.from(bytes)).update(msg).digest();
+  const o = digest[digest.length - 1] & 15;
+  const bin = ((digest[o] & 127) << 24) | ((digest[o + 1] & 255) << 16) |
+    ((digest[o + 2] & 255) << 8) | (digest[o + 3] & 255);
+  return String(bin % 1000000).padStart(6, "0");
+}
+const wrongTotp = (secret) => ["000000","111111","222222","333333","444444"]
+  .find((c) => ![-1,0,1].some((d) => totpNow(secret, d) === c));
 
 let passed = 0;
 const ok = (name) => { passed++; console.log("  ✓", name); };
@@ -390,6 +410,111 @@ assert.equal(r.json.pro.prices.monthly.usd, 7);
   await call("POST", "/api/auth/login", { body: { email: "mate@example.com", password: "password123" } });
   r = await call("GET", "/api/my/links");
   assert.ok(JSON.stringify(r.json).includes("prolink")); ok("team member sees workspace links");
+
+
+  // ---- 2FA (TOTP + backup codes) + suspicious-login alert ----
+  // currently logged in as mate@example.com
+  r = await call("GET", "/api/account/2fa");
+  assert.equal(r.status, 200); assert.equal(r.json.enabled, false);
+  assert.ok(r.json.lastLogin && r.json.lastLogin.at); ok("2fa status + lastLogin");
+  r = await call("POST", "/api/account/2fa/setup", { body: {} });
+  assert.equal(r.status, 200);
+  assert.match(r.json.secret, /^[A-Z2-7]{32}$/);
+  assert.match(r.json.otpauthUrl, /^otpauth:\/\/totp\/SnipLink%3Amate%40example\.com\?secret=/);
+  assert.ok(r.json.manualKey.includes(" ")); ok("2fa setup secret + otpauth");
+  const secret = r.json.secret;
+  r = await call("POST", "/api/account/2fa/enable", { body: { code: wrongTotp(secret) } });
+  assert.equal(r.status, 401); ok("2fa enable wrong code rejected");
+  r = await call("POST", "/api/account/2fa/enable", { body: { code: totpNow(secret) } });
+  assert.equal(r.status, 200); assert.equal(r.json.enabled, true);
+  assert.equal(r.json.backupCodes.length, 8);
+  assert.match(r.json.backupCodes[0], /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+  const backupCode = r.json.backupCodes[0]; ok("2fa enable + 8 backup codes");
+  r = await call("POST", "/api/account/2fa/setup", { body: {} });
+  assert.equal(r.status, 409); ok("2fa setup while enabled = 409");
+  r = await call("GET", "/api/account/2fa");
+  assert.equal(r.json.enabled, true); assert.equal(r.json.backupCodesRemaining, 8);
+  ok("2fa status enabled");
+  cookie = "";
+  r = await call("POST", "/api/auth/login",
+    { body: { email: "mate@example.com", password: "password123" },
+      headers: { "cf-connecting-ip": "203.0.113.10" } });
+  assert.equal(r.status, 200); assert.equal(r.json.requires2fa, true);
+  assert.ok(r.json.challenge); assert.equal(r.json.user, undefined);
+  assert.ok(!(r.headers.get("set-cookie") || "").includes("sniplink_session=") ||
+    (r.headers.get("set-cookie") || "").startsWith("sniplink_session=;"));
+  ok("password login requires 2fa, no session");
+  let challenge = r.json.challenge;
+  r = await call("POST", "/api/auth/login/2fa",
+    { body: { challenge, code: wrongTotp(secret) },
+      headers: { "cf-connecting-ip": "203.0.113.10" } });
+  assert.equal(r.status, 401); ok("login 2fa wrong code rejected");
+  r = await call("POST", "/api/auth/login/2fa",
+    { body: { challenge, code: totpNow(secret) },
+      headers: { "cf-connecting-ip": "203.0.113.10" } });
+  assert.equal(r.status, 200); assert.equal(r.json.user.email, "mate@example.com");
+  assert.equal(r.json.user.twoFactorEnabled, true); ok("login 2fa TOTP completes");
+  // backup code works once only
+  cookie = "";
+  r = await call("POST", "/api/auth/login",
+    { body: { email: "mate@example.com", password: "password123" },
+      headers: { "cf-connecting-ip": "203.0.113.11" } });
+  challenge = r.json.challenge;
+  r = await call("POST", "/api/auth/login/2fa",
+    { body: { challenge, code: backupCode },
+      headers: { "cf-connecting-ip": "203.0.113.11" } });
+  assert.equal(r.status, 200); assert.equal(r.json.backupCodesRemaining, 7);
+  ok("backup code login, consumed");
+  cookie = "";
+  r = await call("POST", "/api/auth/login",
+    { body: { email: "mate@example.com", password: "password123" },
+      headers: { "cf-connecting-ip": "203.0.113.12" } });
+  challenge = r.json.challenge;
+  r = await call("POST", "/api/auth/login/2fa",
+    { body: { challenge, code: backupCode },
+      headers: { "cf-connecting-ip": "203.0.113.12" } });
+  assert.equal(r.status, 401); ok("backup code reuse rejected");
+  // suspicious login: new country + device -> email alert (capture Resend)
+  const sentMail = [];
+  const realFetch = globalThis.fetch;
+  env.RESEND_API_KEY = "test-key";
+  globalThis.fetch = async (url, opts) => {
+    sentMail.push({ url: String(url), body: JSON.parse(opts.body) });
+    return new Response("{}", { status: 200 });
+  };
+  try {
+    cookie = "";
+    const suspHeaders = { "cf-connecting-ip": "9.8.7.6",
+      "User-Agent": "Mozilla/5.0 (Linux; Android 14) Chrome/120 Mobile Safari" };
+    r = await call("POST", "/api/auth/login",
+      { body: { email: "mate@example.com", password: "password123" },
+        headers: suspHeaders, cf: { country: "GH", city: "Accra" } });
+    assert.equal(r.json.requires2fa, true);
+    r = await call("POST", "/api/auth/login/2fa",
+      { body: { challenge: r.json.challenge, code: totpNow(secret) },
+        headers: suspHeaders, cf: { country: "GH", city: "Accra" } });
+    assert.equal(r.status, 200);
+  } finally { globalThis.fetch = realFetch; delete env.RESEND_API_KEY; }
+  const alert = sentMail.find((m) => m.body.subject === "New sign-in to SnipLink");
+  assert.ok(alert, "suspicious-login email sent");
+  assert.equal(alert.body.to, "mate@example.com");
+  assert.match(alert.body.html, /Accra/);
+  assert.match(alert.body.html, /Android/);
+  assert.match(alert.body.html, /9\.8\.x\.x/);
+  assert.ok(!alert.body.html.includes("9.8.7.6"), "raw IP not emailed");
+  ok("suspicious-login email (new country/device, masked IP)");
+  // disable needs password or code
+  r = await call("POST", "/api/account/2fa/disable", { body: { password: "nope-nope" } });
+  assert.equal(r.status, 401); ok("2fa disable wrong password rejected");
+  r = await call("POST", "/api/account/2fa/disable", { body: { password: "password123" } });
+  assert.equal(r.status, 200); assert.equal(r.json.enabled, false);
+  ok("2fa disable with password");
+  cookie = "";
+  r = await call("POST", "/api/auth/login",
+    { body: { email: "mate@example.com", password: "password123" },
+      headers: { "cf-connecting-ip": "203.0.113.13" } });
+  assert.equal(r.status, 200); assert.ok(r.json.user);
+  assert.equal(r.json.requires2fa, undefined); ok("login normal after 2fa off");
 
   console.log(`\nAll worker tests passed ✓ (${passed} checks)`);
 } catch (err) {

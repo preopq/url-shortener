@@ -40,3 +40,9 @@ CREATE TABLE IF NOT EXISTS custom_domains (
   owner_id TEXT,
   data TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS two_factor_challenges (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  data TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);

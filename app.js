@@ -98,7 +98,7 @@ async function copyText(text,el){
     if(hint){const old=hint.dataset.label||hint.textContent;hint.dataset.label=old;
       hint.textContent=ok?"✓ Copied!":"Copy failed";
       setTimeout(()=>{hint.textContent=old;},1800);}}
-  showToast(ok?"✓ Link copied to clipboard":"Couldn't copy — long-press to copy manually");
+  showToast(ok?"✓ Copied to clipboard":"Couldn't copy — long-press to copy manually");
   if(navigator.vibrate)try{navigator.vibrate(15);}catch{}
   return ok;
 }
@@ -555,7 +555,7 @@ function viewSignup() {
     btn.disabled = false; btn.textContent = "Email me a verification code";
   });
 }
-function viewLogin() {
+function viewLogin(params) {
   app.innerHTML = `<section class="card narrow">
     <h1 class="page">Welcome back</h1>
     <div id="google-slot"></div>
@@ -567,21 +567,59 @@ function viewLogin() {
       <div id="form-error"></div>
       <button class="primary" style="width:100%;margin-top:20px;padding:14px">Log in</button>
     </form>
+    <form id="twofa-form" hidden>
+      <p class="result">🛡️ Two-factor authentication is on for this account.
+        Enter the 6-digit code from your authenticator app — or one of your
+        backup codes (XXXX-XXXX).</p>
+      <label for="twofa-code">Authentication code</label>
+      <input id="twofa-code" inputmode="text" autocomplete="one-time-code"
+        required placeholder="123456"
+        style="font-size:1.4rem;letter-spacing:6px;text-align:center;font-weight:800">
+      <div id="twofa-error"></div>
+      <button class="primary" id="twofa-btn" style="width:100%;margin-top:20px;padding:14px">Verify &amp; log in</button>
+      <p class="hint" style="text-align:center;margin-top:14px">
+        <a href="/login" id="twofa-back">Back to log in</a></p>
+    </form>
     <p class="hint" style="text-align:center;margin-top:16px">
       <a href="/forgot">Forgot your password?</a> ·
       New here? <a href="/signup">Sign up free</a></p>
   </section>`;
   googleButton().then((h) => { const el = document.getElementById("google-slot"); if (el) el.innerHTML = h; });
+  let challenge = params && params.get("challenge") ? params.get("challenge") : "";
+  const showTwoFactor = (token) => {
+    challenge = token;
+    document.getElementById("login-form").hidden = true;
+    document.getElementById("google-slot").hidden = true;
+    document.getElementById("twofa-form").hidden = false;
+    document.getElementById("twofa-code").focus();
+  };
+  if (challenge) { showTwoFactor(challenge);
+    history.replaceState(null, "", "/login"); }
   document.getElementById("login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
-      const { user } = await api("/api/auth/login", { method: "POST", body: {
+      const data = await api("/api/auth/login", { method: "POST", body: {
         email: document.getElementById("email").value,
         password: document.getElementById("password").value } });
+      if (data.requires2fa) { showTwoFactor(data.challenge); return; }
+      me = data.user; renderNav();
+      navigate(me.role === "admin" ? "/admin" : "/dashboard");
+    } catch (err) {
+      document.getElementById("form-error").innerHTML = errorBox(err.message);
+    }
+  });
+  document.getElementById("twofa-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("twofa-btn");
+    btn.disabled = true; btn.textContent = "Verifying…";
+    try {
+      const { user } = await api("/api/auth/login/2fa", { method: "POST", body: {
+        challenge, code: document.getElementById("twofa-code").value.trim() } });
       me = user; renderNav();
       navigate(user.role === "admin" ? "/admin" : "/dashboard");
     } catch (err) {
-      document.getElementById("form-error").innerHTML = errorBox(err.message);
+      document.getElementById("twofa-error").innerHTML = errorBox(err.message);
+      btn.disabled = false; btn.textContent = "Verify & log in";
     }
   });
 }
@@ -1198,6 +1236,11 @@ async function viewDashboard() {
   </section>
 
   <section class="card">
+    <h2>🛡️ Account security</h2>
+    <div id="security-area"><p class="hint">Loading…</p></div>
+  </section>
+
+  <section class="card">
     <h2>🔑 API access ${bizTag}</h2>
     ${biz ? `<p class="hint">Create links from your own tools:
       <code>POST /api/links</code> with header <code>x-api-key: YOUR_KEY</code></p>
@@ -1302,9 +1345,128 @@ async function viewDashboard() {
 
   document.getElementById("link-search").addEventListener("input", loadMyLinks);
   loadMyLinks();
+  loadSecurity();
   loadTeam();
   if (biz) { loadApiKeys(); loadDomains(); }
   if (pro) loadBio();
+}
+
+// ---------- account security: 2FA + sign-in alerts ----------
+async function loadSecurity() {
+  const area = document.getElementById("security-area");
+  if (!area) return;
+  let s;
+  try { s = await api("/api/account/2fa"); }
+  catch (err) { area.innerHTML = errorBox(err.message); return; }
+  const fmtLogin = (l) => l ? `${new Date(l.at).toLocaleString()} · ` +
+    `${esc([l.city, l.region, l.country].filter(Boolean).join(", ") || "Unknown location")} · ` +
+    `${esc(l.device)} · ${esc(l.browser)} on ${esc(l.os)}` : "—";
+  const known = (s.knownLogins || []).map((k) =>
+    `<li>${esc([k.city, k.region, k.country].filter(Boolean).join(", ") || "Unknown")} — ` +
+    `${esc(k.device)} · ${esc(k.browser)} on ${esc(k.os)} ` +
+    `<span class="hint">(last seen ${new Date(k.lastSeen).toLocaleDateString()})</span></li>`).join("");
+  area.innerHTML = `
+    <p class="hint">We email you a <strong>“New sign-in to SnipLink”</strong> alert
+      whenever your account signs in from a new country or a new device/browser.
+      Questions? <a href="mailto:support@sniplink.xyz">support@sniplink.xyz</a></p>
+    <p><strong>Last sign-in:</strong> ${fmtLogin(s.lastLogin)}</p>
+    ${known ? `<p style="margin-bottom:4px"><strong>Recognised sign-ins</strong></p>
+      <ul style="margin-top:0">${known}</ul>` : ""}
+    <hr style="border:0;border-top:1px solid var(--line);margin:18px 0">
+    ${s.enabled ? `
+      <p>✅ <strong>Two-factor authentication is on</strong>
+        ${s.enabledAt ? `since ${new Date(s.enabledAt).toLocaleDateString()}` : ""}.
+        Backup codes remaining: <strong>${s.backupCodesRemaining}</strong> of 8.</p>
+      <form id="twofa-disable-form">
+        ${s.hasPassword ? `<label for="twofa-disable-password">Your password</label>
+        <input id="twofa-disable-password" type="password" autocomplete="current-password"
+          placeholder="Or enter a code below instead">` : ""}
+        <label for="twofa-disable-code">Authenticator or backup code</label>
+        <input id="twofa-disable-code" autocomplete="one-time-code" placeholder="123456 or XXXX-XXXX">
+        <div id="twofa-disable-msg"></div>
+        <button class="danger" style="margin-top:14px">Turn off two-factor authentication</button>
+      </form>`
+    : `
+      <p><strong>Two-factor authentication is off.</strong> Add an authenticator
+        app (Google Authenticator, Authy, 1Password…) so a stolen password
+        alone can't sign in to your account.</p>
+      <div id="twofa-setup-area">
+        <button class="primary" id="twofa-setup-btn">Set up two-factor authentication</button>
+      </div>`}`;
+  document.getElementById("twofa-setup-btn")?.addEventListener("click", async () => {
+    const box = document.getElementById("twofa-setup-area");
+    try {
+      const setup = await api("/api/account/2fa/setup", { method: "POST", body: {} });
+      box.innerHTML = `
+        <p>1. In your authenticator app choose <strong>Add account → Enter a setup key</strong>
+          (account: <strong>${esc(setup.account)}</strong>, issuer: <strong>SnipLink</strong>,
+          type: time-based), or
+          <a href="${esc(setup.otpauthUrl)}">open this setup link</a> on the device with your app.</p>
+        <p>2. Setup key:</p>
+        <p class="result" style="font-size:1.15rem;letter-spacing:2px;font-weight:800;word-break:break-all">
+          ${esc(setup.manualKey)}</p>
+        <div class="actions"><button type="button" id="twofa-copy-key">📋 Copy setup key</button></div>
+        <form id="twofa-enable-form">
+          <label for="twofa-enable-code">3. Enter the 6-digit code from the app</label>
+          <input id="twofa-enable-code" inputmode="numeric" autocomplete="one-time-code"
+            pattern="[0-9]{6}" maxlength="6" required placeholder="123456"
+            style="font-size:1.4rem;letter-spacing:8px;text-align:center;font-weight:800;max-width:260px">
+          <div id="twofa-enable-msg"></div>
+          <button class="primary" style="margin-top:14px">Turn on two-factor authentication</button>
+        </form>`;
+      document.getElementById("twofa-copy-key").addEventListener("click", () =>
+        copyText(setup.secret));
+      document.getElementById("twofa-enable-code").focus();
+      document.getElementById("twofa-enable-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          const data = await api("/api/account/2fa/enable", { method: "POST", body: {
+            code: document.getElementById("twofa-enable-code").value.trim() } });
+          const codesText = data.backupCodes.join("\n");
+          box.innerHTML = `
+            <p class="success">✅ Two-factor authentication is on.</p>
+            <p><strong>Save these backup codes now</strong> — they are shown only once.
+              Each works once if you lose your authenticator.</p>
+            <p class="result" style="font-family:monospace;font-size:1.1rem;line-height:1.9">
+              ${data.backupCodes.map(esc).join("<br>")}</p>
+            <div class="actions">
+              <button type="button" id="backup-copy">📋 Copy backup codes</button>
+              <button type="button" id="backup-download">⬇ Download backup codes</button>
+              <button type="button" class="primary" id="backup-done">I've saved them</button>
+            </div>`;
+          document.getElementById("backup-copy").addEventListener("click", () =>
+            copyText(codesText));
+          document.getElementById("backup-download").addEventListener("click", () => {
+            const blob = new Blob(
+              ["SnipLink backup codes\nEach code works once. Keep them private.\n\n" + codesText + "\n"],
+              { type: "text/plain" });
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = "sniplink-backup-codes.txt";
+            a.click();
+            URL.revokeObjectURL(a.href);
+          });
+          document.getElementById("backup-done").addEventListener("click", loadSecurity);
+        } catch (err) {
+          document.getElementById("twofa-enable-msg").innerHTML = errorBox(err.message);
+        }
+      });
+    } catch (err) { box.innerHTML = errorBox(err.message); }
+  });
+  document.getElementById("twofa-disable-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!confirm("Turn off two-factor authentication? Your account will sign in with password or Google only."))
+      return;
+    try {
+      await api("/api/account/2fa/disable", { method: "POST", body: {
+        password: document.getElementById("twofa-disable-password")?.value || "",
+        code: document.getElementById("twofa-disable-code").value.trim() } });
+      if (me) me.twoFactorEnabled = false;
+      loadSecurity();
+    } catch (err) {
+      document.getElementById("twofa-disable-msg").innerHTML = errorBox(err.message);
+    }
+  });
 }
 
 async function loadTeam() {
@@ -1966,7 +2128,7 @@ function route() {
   if (path === "/features") return viewFeatures();
   if (path === "/pricing") return viewPricing();
   if (path === "/signup") return viewSignup();
-  if (path === "/login") return viewLogin();
+  if (path === "/login") return viewLogin(params);
   if (path === "/forgot") return viewForgot();
   if (path === "/reset") return viewReset(params);
   if (path === "/dashboard") return viewDashboard();

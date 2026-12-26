@@ -25,7 +25,9 @@ remainder of their paid period.
 
 **Accounts**
 - Sign up, log in, log out, forgot-password with emailed reset link
-- Passwords hashed with scrypt, sessions in httpOnly cookies
+- Passwords hashed with scrypt (Node) / PBKDF2 (Worker), sessions in httpOnly cookies
+- Optional TOTP two-factor authentication + suspicious-login email alerts
+  (see "Account security" below)
 
 **Payments**
 - Stripe Checkout (USD, worldwide cards) and Paystack built in
@@ -191,3 +193,39 @@ MIT.
   wrangler.toml) runs daily: prunes click events older than 12 months, HEAD/GET
   checks Pro/Business destinations, records `health` on the link and emails the owner
   once when a link newly breaks. Node mirror runs the same check daily via interval.
+
+## Account security: 2FA + suspicious-login alerts
+
+**Two-factor authentication (TOTP, RFC 6238)** — every account owner can turn
+it on from the dashboard **Account security** section (all plans):
+
+- `GET /api/account/2fa` — status: enabled/pending, backup codes remaining,
+  last sign-in and recognised sign-in contexts.
+- `POST /api/account/2fa/setup` — creates a pending secret and returns the
+  manual setup key + `otpauth://` URI for authenticator apps (Google
+  Authenticator, Authy, 1Password…). The secret is never sent to a third-party
+  QR service; enter the key manually or open the setup link on your phone.
+  Setup keys expire after 30 minutes.
+- `POST /api/account/2fa/enable {code}` — verifies a 6-digit code, enables 2FA
+  and returns **8 one-time backup codes** (shown once; only hashes are stored).
+- `POST /api/account/2fa/disable {password}` or `{code}` — turns 2FA off
+  (password, authenticator code or backup code).
+- Login: password or Google sign-in for a 2FA account returns
+  `{requires2fa:true, challenge}` (Google redirects to `/login?challenge=…`)
+  instead of a session. Complete it with
+  `POST /api/auth/login/2fa {challenge, code}` — TOTP (±1 step window) or a
+  backup code (consumed). Challenges are hashed at rest, expire in 5 minutes,
+  allow 5 attempts, and the endpoint is rate-limited. 2FA settings require a
+  browser session — API keys cannot change them.
+
+**Suspicious-login notifications** — each successful sign-in records a login
+context (country/city/region, device/browser/OS, hashed IP fingerprint, last
+seen; capped at 20 per account, raw IPs never stored). If a later sign-in
+comes from a **new country** or a **new device/browser combination**, the
+account owner is emailed “New sign-in to SnipLink” via Resend with the time,
+location, device/browser, masked IP (e.g. `9.8.x.x`) and sign-in method, plus
+password-reset / enable-2FA advice. The first recorded sign-in never alerts.
+Security emails are also sent when the password is reset and when 2FA is
+turned on or off. Alerting is fail-open: email problems never block sign-in.
+The dashboard Account security section shows the last sign-in and recognised
+contexts. Support: support@sniplink.xyz.

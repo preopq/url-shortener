@@ -3,6 +3,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const crypto = require("node:crypto");
 
 process.env.DB_FILE = path.join(
   fs.mkdtempSync(path.join(os.tmpdir(), "sniplink-")), "db.json");
@@ -11,6 +12,23 @@ process.env.ALLOW_DEV_RESET_LINK = "1";
 process.env.ALLOW_DEV_VERIFICATION_CODE = "1";
 process.env.DISABLE_EXTERNAL_SAFETY_CHECKS = "1";
 const server = require("../server.js");
+
+
+function totpNow(secret, drift = 0) {
+  const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0, val = 0; const bytes = [];
+  for (const ch of secret) { val = (val << 5) | B32.indexOf(ch); bits += 5;
+    if (bits >= 8) { bytes.push((val >>> (bits - 8)) & 255); bits -= 8; } }
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000) + drift));
+  const digest = crypto.createHmac("sha1", Buffer.from(bytes)).update(msg).digest();
+  const o = digest[digest.length - 1] & 15;
+  const bin = ((digest[o] & 127) << 24) | ((digest[o + 1] & 255) << 16) |
+    ((digest[o + 2] & 255) << 8) | (digest[o + 3] & 255);
+  return String(bin % 1000000).padStart(6, "0");
+}
+const wrongTotp = (secret) => ["000000","111111","222222","333333","444444"]
+  .find((c) => ![-1,0,1].some((d) => totpNow(secret, d) === c));
 
 let cookie = "";
 async function call(base, method, urlPath, body, headers = {}) {
@@ -356,6 +374,109 @@ assert.match(checkout.json.error, /not configured/);
     const memberLinks = await call(base, "GET", "/api/my/links");
     assert.ok(JSON.stringify(memberLinks.json).includes("prolink"),
       "team member should see workspace links");
+
+
+    // ---- 2FA (TOTP + backup codes) + suspicious-login alert ----
+    // currently logged in as free2@example.com
+    let sec = await call(base, "GET", "/api/account/2fa");
+    assert.equal(sec.status, 200);
+    assert.equal(sec.json.enabled, false);
+    assert.ok(sec.json.lastLogin && sec.json.lastLogin.at);
+    sec = await call(base, "POST", "/api/account/2fa/setup", {});
+    assert.equal(sec.status, 200);
+    assert.match(sec.json.secret, /^[A-Z2-7]{32}$/);
+    assert.match(sec.json.otpauthUrl, /^otpauth:\/\/totp\//);
+    const totpSecret = sec.json.secret;
+    sec = await call(base, "POST", "/api/account/2fa/enable",
+      { code: wrongTotp(totpSecret) });
+    assert.equal(sec.status, 401);
+    sec = await call(base, "POST", "/api/account/2fa/enable",
+      { code: totpNow(totpSecret) });
+    assert.equal(sec.status, 200);
+    assert.equal(sec.json.backupCodes.length, 8);
+    const backupCode = sec.json.backupCodes[0];
+    cookie = "";
+    let login2fa = await call(base, "POST", "/api/auth/login",
+      { email: "free2@example.com", password: "password123" },
+      { "X-Forwarded-For": "203.0.113.20" });
+    assert.equal(login2fa.json.requires2fa, true);
+    assert.ok(login2fa.json.challenge);
+    assert.equal(login2fa.json.user, undefined);
+    let challenge = login2fa.json.challenge;
+    sec = await call(base, "POST", "/api/auth/login/2fa",
+      { challenge, code: wrongTotp(totpSecret) },
+      { "X-Forwarded-For": "203.0.113.20" });
+    assert.equal(sec.status, 401);
+    sec = await call(base, "POST", "/api/auth/login/2fa",
+      { challenge, code: totpNow(totpSecret) },
+      { "X-Forwarded-For": "203.0.113.20" });
+    assert.equal(sec.status, 200);
+    assert.equal(sec.json.user.twoFactorEnabled, true);
+    // backup code once only
+    cookie = "";
+    login2fa = await call(base, "POST", "/api/auth/login",
+      { email: "free2@example.com", password: "password123" },
+      { "X-Forwarded-For": "203.0.113.21" });
+    sec = await call(base, "POST", "/api/auth/login/2fa",
+      { challenge: login2fa.json.challenge, code: backupCode },
+      { "X-Forwarded-For": "203.0.113.21" });
+    assert.equal(sec.status, 200);
+    assert.equal(sec.json.backupCodesRemaining, 7);
+    cookie = "";
+    login2fa = await call(base, "POST", "/api/auth/login",
+      { email: "free2@example.com", password: "password123" },
+      { "X-Forwarded-For": "203.0.113.22" });
+    sec = await call(base, "POST", "/api/auth/login/2fa",
+      { challenge: login2fa.json.challenge, code: backupCode },
+      { "X-Forwarded-For": "203.0.113.22" });
+    assert.equal(sec.status, 401);
+    // suspicious login email (new country + device), masked IP
+    const sentMail = [];
+    const realFetch = globalThis.fetch;
+    process.env.RESEND_API_KEY = "test-key";
+    globalThis.fetch = async (url, opts) => {
+      if (String(url).includes("api.resend.com")) {
+        sentMail.push(JSON.parse(opts.body));
+        return new Response("{}", { status: 200 });
+      }
+      return realFetch(url, opts);
+    };
+    try {
+      cookie = "";
+      const susp = { "X-Forwarded-For": "9.8.7.6", "CF-IPCountry": "GH",
+        "CF-IPCity": "Accra",
+        "User-Agent": "Mozilla/5.0 (Linux; Android 14) Chrome/120 Mobile Safari" };
+      login2fa = await call(base, "POST", "/api/auth/login",
+        { email: "free2@example.com", password: "password123" }, susp);
+      assert.equal(login2fa.json.requires2fa, true);
+      sec = await call(base, "POST", "/api/auth/login/2fa",
+        { challenge: login2fa.json.challenge, code: totpNow(totpSecret) }, susp);
+      assert.equal(sec.status, 200);
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.RESEND_API_KEY;
+    }
+    const alert = sentMail.find((m) => m.subject === "New sign-in to SnipLink");
+    assert.ok(alert, "suspicious-login email sent");
+    assert.equal(alert.to, "free2@example.com");
+    assert.match(alert.html, /Accra/);
+    assert.match(alert.html, /9\.8\.x\.x/);
+    assert.ok(!alert.html.includes("9.8.7.6"));
+    // disable with authenticator code; then normal login
+    sec = await call(base, "POST", "/api/account/2fa/disable",
+      { password: "wrong-password" });
+    assert.equal(sec.status, 401);
+    sec = await call(base, "POST", "/api/account/2fa/disable",
+      { code: totpNow(totpSecret) });
+    assert.equal(sec.status, 200);
+    assert.equal(sec.json.enabled, false);
+    cookie = "";
+    const plainLogin = await call(base, "POST", "/api/auth/login",
+      { email: "free2@example.com", password: "password123" },
+      { "X-Forwarded-For": "203.0.113.23" });
+    assert.equal(plainLogin.status, 200);
+    assert.ok(plainLogin.json.user);
+    assert.equal(plainLogin.json.requires2fa, undefined);
 
     console.log("All smoke tests passed ✓");
   } finally {
