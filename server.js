@@ -44,11 +44,11 @@ const FREE_LINK_LIMIT = Number(process.env.FREE_LINK_LIMIT) || 25; // per month
 const PRO_LINK_LIMIT = Number(process.env.PRO_LINK_LIMIT) || 500; // per month
 
 const RESERVED = new Set(["index", "404", "links", "app", "styles", "api",
-  "admin", "health", "login", "signup", "pricing", "dashboard", "tools", "settings", "favicon.ico",
+  "admin", "health", "login", "signup", "pricing", "dashboard", "create", "tools", "settings", "favicon.ico",
   "privacy", "terms", "blog", "features", "forgot", "reset", "refund",
   "report-abuse", "bio", "checkout-success"]);
 const SPA_PATHS = new Set(["/", "/pricing", "/features", "/login", "/signup",
-  "/forgot", "/reset", "/dashboard", "/tools", "/settings", "/admin", "/checkout-success"]);
+  "/forgot", "/reset", "/dashboard", "/create", "/tools", "/settings", "/admin", "/checkout-success"]);
 const EVENT_RETENTION_MS = 365 * 86400000;
 const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css",
   ".js": "text/javascript", ".json": "application/json", ".svg": "image/svg+xml",
@@ -2214,7 +2214,7 @@ const server = http.createServer(async (req, res) => {
     // ----- static files -----
     const staticFiles = { "/": "index.html", "/index.html": "index.html", "/pricing": "index.html", "/features": "index.html", "/login": "index.html",
       "/signup": "index.html", "/forgot": "index.html", "/reset": "index.html",
-      "/dashboard": "index.html", "/tools": "index.html", "/settings": "index.html", "/admin": "index.html", "/checkout-success": "index.html",
+      "/dashboard": "index.html", "/create": "index.html", "/tools": "index.html", "/settings": "index.html", "/admin": "index.html", "/checkout-success": "index.html",
       "/styles.css": "styles.css", "/app.js": "app.js", "/links.json": "links.json",
       "/privacy": "privacy.html", "/privacy.html": "privacy.html",
       "/terms": "terms.html", "/terms.html": "terms.html",

@@ -388,7 +388,7 @@ document.addEventListener("click", (e) => {
   const a = e.target.closest && e.target.closest('a[href^="/"]');
   if (!a || a.target === "_blank") return;
   const path = a.getAttribute("href");
-  if (/^\/(pricing|features|login|signup|forgot|reset|dashboard|tools|settings|admin|checkout-success)(\?|$)/.test(path) || path === "/") {
+  if (/^\/(pricing|features|login|signup|forgot|reset|dashboard|create|tools|settings|admin|checkout-success)(\?|$)/.test(path) || path === "/") {
     e.preventDefault();
     navigate(path);
   }
@@ -484,7 +484,8 @@ function renderNav() {
   if (me) {
     el.innerHTML = `
       <a href="/dashboard">My links</a>
-      <a href="/tools">Create &amp; Tools</a>
+      <a href="/create">Create</a>
+      <a href="/tools">Tools</a>
       <a href="/settings">Settings</a>
       ${me.role === "admin" ? '<a href="/admin">Admin</a>' : ""}
       ${planBadge(me.plan)}
@@ -1520,7 +1521,7 @@ async function viewDashboard() {
     <h1 class="page">My links</h1>
     ${planBadge(me.plan)}
   </div>
-  <p class="hint">Your shortened links. Create new ones in <a href="/tools">Create &amp; Tools</a>.</p>
+  <p class="hint">Your shortened links. Create new ones on the <a href="/create">Create</a> page.</p>
   <section class="card">
     <div class="row-between"><h2>Your links</h2>
       <span class="actions">
@@ -1534,9 +1535,9 @@ async function viewDashboard() {
   loadMyLinks();
 }
 
-// Create & Tools: link creation, bulk, UTM builder, link-in-bio.
-async function viewTools() {
-  if (!me) { if (hasLoggedInHint() || getSessionToken()) { app.innerHTML = "<p class=\"hint\">Loading tools…</p>"; return; } navigate("/login"); return; }
+// Create: only the Create a short link card.
+async function viewCreate() {
+  if (!me) { if (hasLoggedInHint() || getSessionToken()) { app.innerHTML = "<p class=\"hint\">Loading create…</p>"; return; } navigate("/login"); return; }
   const pro = hasPro(), biz = hasBusiness();
   const lockPro = pro ? "" : "disabled";
   const lockBiz = biz ? "" : "disabled";
@@ -1544,7 +1545,7 @@ async function viewTools() {
   const bizTag = biz ? "" : tierBadge("business");
   app.innerHTML = `
   <div class="row-between">
-    <h1 class="page">Create &amp; Tools</h1>
+    <h1 class="page">Create</h1>
     ${planBadge(me.plan)}
   </div>
   <section class="card">
@@ -1602,52 +1603,16 @@ async function viewTools() {
       <div id="create-msg"></div>
       <button class="primary" style="margin-top:18px;padding:13px 26px">Shorten link</button>
     </form>
-    <hr style="border:0;border-top:1px solid var(--line);margin:24px 0">
-    <h3>⚡ Bulk shorten ${bizTag}</h3>
-    ${biz ? `<textarea id="bulk-urls" rows="4" placeholder="One URL per line (up to 100)"></textarea>
-    <div id="bulk-msg"></div>
-    <button id="bulk-btn" style="margin-top:10px">Shorten all</button>`
-      : lockNote("business", "Bulk shortening")}
-  </section>
-
-  <section class="card">
-    <h2>🎯 UTM builder ${proTag}</h2>
-    ${pro ? `<p class="hint">Tag a destination URL with campaign parameters, then shorten it.</p>
-    <form id="utm-form">
-      <label for="utm-url">Destination URL</label>
-      <input id="utm-url" type="url" required placeholder="https://example.com/landing">
-      <div class="shorten-row">
-        <div style="flex:1"><label for="utm-source">Source</label>
-          <input id="utm-source" placeholder="instagram"></div>
-        <div style="flex:1"><label for="utm-medium">Medium</label>
-          <input id="utm-medium" placeholder="social"></div>
-        <div style="flex:1"><label for="utm-campaign">Campaign</label>
-          <input id="utm-campaign" placeholder="june-promo"></div>
-      </div>
-      <div class="shorten-row">
-        <div style="flex:1"><label for="utm-term">Term <span class="optional">(optional)</span></label>
-          <input id="utm-term" placeholder="running+shoes"></div>
-        <div style="flex:1"><label for="utm-content">Content <span class="optional">(optional)</span></label>
-          <input id="utm-content" placeholder="banner-a"></div>
-      </div>
-      <div id="utm-msg"></div>
-      <button class="primary" style="margin-top:16px">Build UTM URL</button>
-    </form>` : lockNote("pro", "The UTM builder")}
-  </section>
-
-  <section class="card">
-    <h2>🔗 Link-in-bio page ${proTag}</h2>
-    ${pro ? `<p class="hint">Publish your chosen links at sniplink.xyz/bio/yourname.</p>
-    <form id="bio-form">
-      <label>Username</label><input id="bio-username" placeholder="yourname" required>
-      <label>Page title</label><input id="bio-title" placeholder="Your name / brand">
-      <label>Bio text</label><input id="bio-text" placeholder="What you do, in one line">
-      <label>Link aliases to show <span class="optional">(comma-separated, in order)</span></label>
-      <input id="bio-links" placeholder="promo, shop, whatsapp">
-      <div id="bio-msg"></div>
-      <button class="primary" style="margin-top:12px">Save bio page</button>
-    </form>` : lockNote("pro", "The link-in-bio page")}
   </section>`;
+  // Prefill from UTM builder (Tools page) if handed over.
+  try {
+    const utmUrl = sessionStorage.getItem("sniplink-utm-url");
+    if (utmUrl) {
+      sessionStorage.removeItem("sniplink-utm-url");
+      const input = document.getElementById("c-url");
+      if (input) { input.value = utmUrl; input.focus(); }
+    }
+  } catch {}
 
   document.getElementById("add-geo")?.addEventListener("click", () =>
     document.getElementById("geo-rules").appendChild(geoRuleRow()));
@@ -1699,6 +1664,68 @@ async function viewTools() {
     } catch (err) { msg.innerHTML = errorBox(err.message); }
   });
 
+}
+
+// Tools: bulk shorten, UTM builder, link-in-bio.
+async function viewTools() {
+  if (!me) { if (hasLoggedInHint() || getSessionToken()) { app.innerHTML = "<p class=\"hint\">Loading tools…</p>"; return; } navigate("/login"); return; }
+  const pro = hasPro(), biz = hasBusiness();
+  const lockPro = pro ? "" : "disabled";
+  const lockBiz = biz ? "" : "disabled";
+  const proTag = pro ? "" : tierBadge("pro");
+  const bizTag = biz ? "" : tierBadge("business");
+  app.innerHTML = `
+  <div class="row-between">
+    <h1 class="page">Tools</h1>
+    ${planBadge(me.plan)}
+  </div>
+  <section class="card">
+    <h2>⚡ Bulk shorten ${bizTag}</h2>
+    ${biz ? `<textarea id="bulk-urls" rows="4" placeholder="One URL per line (up to 100)"></textarea>
+    <div id="bulk-msg"></div>
+    <button id="bulk-btn" style="margin-top:10px">Shorten all</button>`
+      : lockNote("business", "Bulk shortening")}
+  </section>
+
+  <section class="card">
+    <h2>🎯 UTM builder ${proTag}</h2>
+    ${pro ? `<p class="hint">Tag a destination URL with campaign parameters, then shorten it.</p>
+    <form id="utm-form">
+      <label for="utm-url">Destination URL</label>
+      <input id="utm-url" type="url" required placeholder="https://example.com/landing">
+      <div class="shorten-row">
+        <div style="flex:1"><label for="utm-source">Source</label>
+          <input id="utm-source" placeholder="instagram"></div>
+        <div style="flex:1"><label for="utm-medium">Medium</label>
+          <input id="utm-medium" placeholder="social"></div>
+        <div style="flex:1"><label for="utm-campaign">Campaign</label>
+          <input id="utm-campaign" placeholder="june-promo"></div>
+      </div>
+      <div class="shorten-row">
+        <div style="flex:1"><label for="utm-term">Term <span class="optional">(optional)</span></label>
+          <input id="utm-term" placeholder="running+shoes"></div>
+        <div style="flex:1"><label for="utm-content">Content <span class="optional">(optional)</span></label>
+          <input id="utm-content" placeholder="banner-a"></div>
+      </div>
+      <div id="utm-msg"></div>
+      <button class="primary" style="margin-top:16px">Build UTM URL</button>
+    </form>` : lockNote("pro", "The UTM builder")}
+  </section>
+
+  <section class="card">
+    <h2>🔗 Link-in-bio page ${proTag}</h2>
+    ${pro ? `<p class="hint">Publish your chosen links at sniplink.xyz/bio/yourname.</p>
+    <form id="bio-form">
+      <label>Username</label><input id="bio-username" placeholder="yourname" required>
+      <label>Page title</label><input id="bio-title" placeholder="Your name / brand">
+      <label>Bio text</label><input id="bio-text" placeholder="What you do, in one line">
+      <label>Link aliases to show <span class="optional">(comma-separated, in order)</span></label>
+      <input id="bio-links" placeholder="promo, shop, whatsapp">
+      <div id="bio-msg"></div>
+      <button class="primary" style="margin-top:12px">Save bio page</button>
+    </form>` : lockNote("pro", "The link-in-bio page")}
+  </section>`;
+
   document.getElementById("bulk-btn")?.addEventListener("click", async () => {
     const msg = document.getElementById("bulk-msg");
     const urls = document.getElementById("bulk-urls").value
@@ -1729,14 +1756,12 @@ async function viewTools() {
         <a href="${esc(built)}" target="_blank" rel="noopener">${esc(built)}</a>
         <div class="actions" style="margin-top:10px">
           <button type="button" id="utm-copy">Copy</button>
-          <button type="button" id="utm-use">Use in link creator ↑</button>
+          <button type="button" id="utm-use">Use in link creator →</button>
         </div></div>`;
       document.getElementById("utm-copy").addEventListener("click", () => copyText(built));
       document.getElementById("utm-use").addEventListener("click", () => {
-        const input = document.getElementById("c-url");
-        input.value = built;
-        input.scrollIntoView({ behavior: "smooth", block: "center" });
-        input.focus();
+        try { sessionStorage.setItem("sniplink-utm-url", built); } catch {}
+        navigate("/create");
       });
     } catch (err) { msg.innerHTML = errorBox(err.message); }
   });
@@ -2568,7 +2593,8 @@ function route() {
   document.title = path === "/pricing" ? "Pricing — SnipLink"
     : path === "/features" ? "Features — SnipLink"
     : path === "/dashboard" ? "My links — SnipLink"
-    : path === "/tools" ? "Create & Tools — SnipLink"
+    : path === "/create" ? "Create — SnipLink"
+    : path === "/tools" ? "Tools — SnipLink"
     : path === "/settings" ? "Settings — SnipLink"
     : path === "/admin" ? "Admin — SnipLink"
     : "SnipLink — Free URL Shortener with Analytics, QR Codes & Geo Targeting";
@@ -2581,6 +2607,7 @@ function route() {
   if (path === "/forgot") return viewForgot();
   if (path === "/reset") return viewReset(params);
   if (path === "/dashboard") return viewDashboard();
+  if (path === "/create") return viewCreate();
   if (path === "/tools") return viewTools();
   if (path === "/settings") return viewSettings();
   if (path === "/admin") return viewAdmin();
@@ -2654,10 +2681,9 @@ async function consumeGoogleSessionFragment() {
     document.documentElement.classList.remove("booting");
     const before = me && me.id;
     await loadMe();
-    if ((me && me.id) !== before || ["/admin","/dashboard","/tools","/settings","/login"].includes(location.pathname)) route();
+    if ((me && me.id) !== before || ["/admin","/dashboard","/create","/tools","/settings","/login"].includes(location.pathname)) route();
   } finally { document.documentElement.classList.remove("booting"); }
 })();
-
 </script>
   <script src="/consent.js?v=20261226r"></script>
 </body>

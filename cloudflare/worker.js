@@ -15,11 +15,11 @@ const MAX_EVENTS = 1000;
 const SESSION_DAYS = 30;
 const PBKDF2_ITERATIONS = 100000;
 const RESERVED = new Set(["index", "404", "links", "app", "styles", "api",
-  "admin", "health", "login", "signup", "pricing", "dashboard", "tools", "settings", "favicon.ico",
+  "admin", "health", "login", "signup", "pricing", "dashboard", "create", "tools", "settings", "favicon.ico",
   "privacy", "terms", "blog", "features", "forgot", "reset", "refund",
   "report-abuse", "bio", "checkout-success"]);
 const SPA_PATHS = new Set(["/", "/pricing", "/features", "/login", "/signup",
-  "/forgot", "/reset", "/dashboard", "/tools", "/settings", "/admin", "/checkout-success"]);
+  "/forgot", "/reset", "/dashboard", "/create", "/tools", "/settings", "/admin", "/checkout-success"]);
 const EVENT_RETENTION_MS = 365 * 86400000; // click events kept max 12 months
 
 const now = () => Date.now();
