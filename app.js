@@ -1123,7 +1123,7 @@ function hydrateAdvancedStats(id) {
         ${hBars(s.byUtmCampaign, tracked)}${(s.byUtmSource || []).length ? `<h3 class="adv-sub">UTM sources.</h3>${hBars(s.byUtmSource, tracked)}` : ""}</section>
     </div>
     ${(s.recentClicks || []).length ? `<section class="adv-panel"><h3>Recent clicks${activeFilters.length ? ` (${recent.length} matching)` : ""}.</h3>
-      ${recent.length ? `<div style="overflow-x:auto"><table><thead><tr><th>When</th><th>Where</th><th>Referrer</th><th>Device</th></tr></thead>
+      ${recent.length ? `<div class="recent-wrap" tabindex="0" aria-label="Recent clicks, scroll sideways for more"><table><thead><tr><th>When</th><th>Where</th><th>Referrer</th><th>Device</th></tr></thead>
       <tbody>${recent.slice(0, 10).map((c) => `<tr>
         <td>${new Date(c.at).toLocaleString()}</td>
         <td>${esc([c.city, c.region, c.country ? countryLabel(c.country) : ""].filter(Boolean).join(", ") || "Unknown")}</td>
@@ -1179,8 +1179,10 @@ function hydrateAdvancedStats(id) {
   const showTip = (el, x, y) => {
     tip.textContent = el.dataset.tip; tip.hidden = false;
     const r = root.getBoundingClientRect();
-    tip.style.left = Math.min(r.width - 170, Math.max(4, x - r.left + 12)) + "px";
-    tip.style.top = Math.max(4, y - r.top - 38) + "px";
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    tip.style.left = Math.max(4, Math.min(x - r.left + 12, r.width - tw - 4)) + "px";
+    const above = y - r.top - th - 10;
+    tip.style.top = (above >= 4 ? above : y - r.top + 16) + "px";
   };
   root.querySelectorAll("[data-tip]").forEach((el) => {
     el.addEventListener("pointerenter", (e) => showTip(el, e.clientX, e.clientY));
@@ -1856,7 +1858,7 @@ async function loadMyLinks() {
         ? "No links match your search." : "No links yet — create your first one above."}</p>`;
       return;
     }
-    area.innerHTML = `<div style="overflow-x:auto"><table>
+    area.innerHTML = `<div class="links-table-wrap" style="overflow-x:auto"><table>
       <thead><tr><th>Short link</th><th>Destination</th><th>Clicks</th>
       <th>Created</th><th>Actions</th></tr></thead><tbody>
       ${shown.map((l) => `<tr>
@@ -1875,7 +1877,7 @@ async function loadMyLinks() {
           <a class="button-like small" href="/api/links/${encodeURIComponent(l.alias)}/export.csv" download>CSV</a>` : ""}
           <button class="small danger" data-delete="${esc(l.alias)}">Delete</button>
         </div></td></tr>
-        <tr id="detail-${esc(l.alias)}" hidden><td colspan="5"></td></tr>`).join("")}
+        <tr id="detail-${esc(l.alias)}" hidden><td colspan="5" class="link-detail-cell"></td></tr>`).join("")}
       </tbody></table></div>`;
 
     area.querySelectorAll("[data-delete]").forEach((b) =>
