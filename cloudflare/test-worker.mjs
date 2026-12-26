@@ -110,7 +110,13 @@ try {
   let r = await call("GET", "/health");
   assert.equal(r.status, 200); assert.equal(r.json.ok, true); ok("health");
   r = await call("GET", "/api/plans");
-  assert.equal(r.json.premium.prices.monthly.usd, 9);
+assert.equal(r.json.pro.prices.monthly.usd, 7);
+  assert.equal(r.json.pro.prices.yearly.usd, 70);
+  assert.equal(r.json.pro.linkLimitPerMonth, 500);
+  assert.equal(r.json.business.prices.monthly.usd, 19);
+  assert.equal(r.json.business.prices.yearly.usd, 190);
+  assert.equal(r.json.enterprise.custom, true);
+  assert.ok(!JSON.stringify(r.json).toLowerCase().includes("ngn"));
   assert.equal(r.json.free.linkLimitPerMonth, 25);
   assert.equal(r.json.providers.google, false); ok("plans");
 
@@ -143,7 +149,7 @@ try {
   const freeId = r.json.user.id; ok("register free");
   r = await call("POST", "/api/links",
     { body: { url: "https://example.com/a", alias: "custom1" } });
-  assert.equal(r.status, 402); ok("premium gate 402 (custom alias)");
+  assert.equal(r.status, 402); assert.equal(r.json.requiredPlan, "pro"); ok("pro gate 402 (custom alias)");
   r = await call("POST", "/api/links", { body: { url: "https://example.com/free1" } });
   assert.equal(r.status, 201); ok("free shorten");
 
@@ -151,17 +157,17 @@ try {
   cookie = "";
   r = await registerVerified("Admin", "admin@example.com", "adminpass123");
   assert.equal(r.json.user.role, "admin");
-  assert.equal(r.json.user.plan, "premium"); ok("admin register");
+  assert.equal(r.json.user.plan, "business"); ok("admin register");
   r = await call("GET", "/api/admin/overview");
   assert.equal(r.status, 200); assert.ok(r.json.users >= 2); ok("admin overview");
   r = await call("POST", `/api/admin/users/${freeId}/grant-premium`);
-  assert.equal(r.json.user.plan, "premium"); ok("grant premium");
+  assert.equal(r.json.user.plan, "business"); ok("legacy grant-premium = business");
 
   // free user (now premium) creates geo link
   cookie = "";
   r = await call("POST", "/api/auth/login",
     { body: { email: "free@example.com", password: "password123" } });
-  assert.equal(r.status, 200); assert.equal(r.json.user.plan, "premium");
+  assert.equal(r.status, 200); assert.equal(r.json.user.plan, "business");
   ok("login");
   r = await call("POST", "/api/links", { body: {
     url: "https://example.com/global", alias: "promo", title: "Promo",
@@ -341,6 +347,49 @@ try {
   assert.equal(r.status, 200);
   assert.ok(r.json.reports.some((x) => x.reason === "phishing"));
   ok("admin abuse reports");
+
+
+  // ---- 4-tier: Pro gating, UTM/CSV/QR, Business scheduling + team ----
+  r = await call("GET", "/api/admin/users");
+  const otherU = r.json.users.find((u) => u.email === "other@example.com");
+  r = await call("POST", `/api/admin/users/${otherU.id}/grant-plan`, { body: { plan: "pro" } });
+  assert.equal(r.json.user.plan, "pro"); ok("admin grant pro");
+  cookie = "";
+  await call("POST", "/api/auth/login", { body: { email: "other@example.com", password: "password123" } });
+  r = await call("POST", "/api/links", { body: { url: "https://example.com/pro", alias: "prolink" } });
+  assert.equal(r.status, 201); ok("pro custom alias");
+  r = await call("POST", "/api/links", { body: { url: "https://example.com/x", geoRedirects: { NG: "https://example.com/ng" } } });
+  assert.equal(r.status, 402); assert.equal(r.json.requiredPlan, "business"); ok("pro blocked from geo (business)");
+  r = await call("POST", "/api/utm/build", { body: { url: "https://example.com/l", source: "instagram", medium: "social", campaign: "launch" } });
+  assert.equal(r.status, 200); assert.match(r.json.url, /utm_source=instagram/); ok("UTM builder pro");
+  r = await call("GET", "/api/export/links.csv");
+  assert.equal(r.status, 200); assert.match(r.text, /prolink/); ok("CSV export pro");
+  r = await call("GET", "/api/qr/prolink?color=075985&size=512");
+  assert.equal(r.status, 302); assert.match(r.headers.get("location"), /color=075985/); ok("QR customisation pro");
+  r = await call("POST", "/api/checkout", { body: { plan: "enterprise", period: "monthly", provider: "stripe" } });
+  assert.equal(r.status, 400); assert.match(r.json.error, /support@sniplink\.xyz/); ok("enterprise checkout = contact");
+  r = await call("POST", "/api/checkout", { body: { plan: "pro", period: "monthly", provider: "paystack" } });
+  assert.equal(r.status, 400); ok("paystack/NGN checkout not surfaced");
+  // upgrade Other to Business: scheduling + team invite
+  cookie = "";
+  await call("POST", "/api/auth/login", { body: { email: "admin@example.com", password: "adminpass123" } });
+  r = await call("POST", `/api/admin/users/${otherU.id}/grant-plan`, { body: { plan: "business" } });
+  assert.equal(r.json.user.plan, "business"); ok("admin grant business");
+  cookie = "";
+  await call("POST", "/api/auth/login", { body: { email: "other@example.com", password: "password123" } });
+  r = await call("POST", "/api/links", { body: { url: "https://example.com/later", alias: "later1", activateAt: Date.now() + 3600000 } });
+  assert.equal(r.status, 201); ok("business scheduling create");
+  r = await call("GET", "/later1");
+  assert.equal(r.status, 200); assert.match(r.text, /scheduled|not yet/i); ok("scheduled link not live yet");
+  r = await registerVerified("Mate", "mate@example.com", "password123");
+  cookie = "";
+  await call("POST", "/api/auth/login", { body: { email: "other@example.com", password: "password123" } });
+  r = await call("POST", "/api/team/invite", { body: { email: "mate@example.com", role: "member" } });
+  assert.ok([200, 201].includes(r.status), JSON.stringify(r.json)); ok("team invite");
+  cookie = "";
+  await call("POST", "/api/auth/login", { body: { email: "mate@example.com", password: "password123" } });
+  r = await call("GET", "/api/my/links");
+  assert.ok(JSON.stringify(r.json).includes("prolink")); ok("team member sees workspace links");
 
   console.log(`\nAll worker tests passed ✓ (${passed} checks)`);
 } catch (err) {

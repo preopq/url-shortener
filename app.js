@@ -40,7 +40,19 @@ async function api(path, options = {}) {
   }
   return data;
 }
-const isPremium = () => me && me.plan === "premium";
+// Plans: free < pro < business < enterprise. Legacy "premium" counts as business.
+const PLAN_RANK = { free: 0, pro: 1, business: 2, enterprise: 3 };
+const normPlan = (plan) => plan === "premium" ? "business"
+  : (PLAN_RANK[plan] !== undefined ? plan : "free");
+const myPlan = () => normPlan(me && me.plan);
+const planRank = (plan) => PLAN_RANK[normPlan(plan)];
+const hasPro = () => !!me && planRank(me.plan) >= 1;
+const hasBusiness = () => !!me && planRank(me.plan) >= 2;
+const PLAN_LABEL = { free: "Free", pro: "⭐ Pro", business: "🚀 Business", enterprise: "🏢 Enterprise" };
+const planBadge = (plan) => `<span class="badge ${normPlan(plan)}">${PLAN_LABEL[normPlan(plan)]}</span>`;
+const tierBadge = (tier) => `<span class="badge ${tier}">${tier === "pro" ? "⭐ Pro" : tier === "business" ? "🚀 Business" : "🏢 Enterprise"}</span>`;
+const lockNote = (tier, what) => `<div class="upsell">🔒 <strong>${what}</strong> ${tier === "pro" ? "is a Pro feature" : "is a Business feature"}.
+  <a href="/pricing"><strong>Upgrade to ${tier === "pro" ? "Pro" : "Business"} →</strong></a></div>`;
 
 async function loadMe() {
   try { me = (await api("/api/me")).user; } catch { me = null; }
@@ -52,7 +64,7 @@ function renderNav() {
     el.innerHTML = `
       <a href="/dashboard">My links</a>
       ${me.role === "admin" ? '<a href="/admin">Admin</a>' : ""}
-      <span class="badge ${isPremium() ? "premium" : "free"}">${isPremium() ? "⭐ Premium" : "Free"}</span>
+      ${planBadge(me.plan)}
       <a href="#" id="nav-logout">Log out (${esc(me.name.split(" ")[0])})</a>`;
     document.getElementById("nav-logout").addEventListener("click", async (e) => {
       e.preventDefault();
@@ -107,9 +119,10 @@ function viewHome() {
   app.innerHTML = `
   <section class="hero">
     <h1>Create short, memorable links<br>in seconds</h1>
-    <p>Shorten free — no account needed. Free accounts get 25 links a month with
-       basic click counts. Premium adds geo &amp; device redirects, full analytics,
-       QR codes, custom domains and password protection.</p>
+    <p>Shorten free — no account needed. Free accounts get 25 links a month, basic
+       click counts and standard QR codes. Pro adds custom aliases, advanced analytics,
+       UTM tools and CSV exports. Business adds custom domains, team accounts, geo &amp;
+       device targeting, bulk shortening, API access and link scheduling.</p>
   </section>
 
   <section class="card" aria-label="URL shortener">
@@ -117,7 +130,7 @@ function viewHome() {
       <label for="guest-url">Enter a long URL to shorten</label>
       <input id="guest-url" type="url" inputmode="url" required
         placeholder="https://example.com/your/very/long/page?with=tracking">
-      <label for="guest-alias">Custom alias <span class="optional">(optional${isPremium() ? "" : " · ⭐ Premium"})</span></label>
+      <label for="guest-alias">Custom alias <span class="optional">(optional${hasPro() ? "" : " · ⭐ Pro"})</span></label>
       <div class="alias-row">
         <span class="alias-prefix">sniplink.xyz/</span>
         <input id="guest-alias" type="text" pattern="[A-Za-z0-9][A-Za-z0-9_-]{1,39}"
@@ -126,7 +139,7 @@ function viewHome() {
       <p style="margin-top:16px"><button class="primary big" type="submit" style="width:100%">Shorten URL</button></p>
       <p class="hint">${me
         ? "This link will be saved to your account."
-        : 'No account needed. <a href="/signup">Create a free account</a> to keep your links, see click counts and unlock Premium features.'}</p>
+        : 'No account needed. <a href="/signup">Create a free account</a> to keep your links and see click counts — upgrade to Pro or Business when you need more.'}</p>
       <div id="guest-result"></div>
     </form>
     <div id="recent-links" style="margin-top:14px"></div>
@@ -135,7 +148,7 @@ function viewHome() {
   <section class="stats-grid" aria-label="Why SnipLink">
     <div class="stat"><div class="num">25</div><div class="lbl">free links / month</div></div>
     <div class="stat"><div class="num">🌍</div><div class="lbl">geo redirects by city</div></div>
-    <div class="stat"><div class="num">₦5,000</div><div class="lbl">Premium / month</div></div>
+    <div class="stat"><div class="num">$7</div><div class="lbl">Pro / month</div></div>
     <div class="stat"><div class="num">10s</div><div class="lbl">to your first link</div></div>
   </section>
 
@@ -155,12 +168,14 @@ function viewHome() {
     <h2 style="text-align:center;margin-top:34px">Everything a link can do</h2>
     <div class="grid">
     ${[
-      ["🌍", "Geo redirects ⭐ Premium", "One link, different destination per country, region or city. Nigeria sees the Naira page, Ghana sees the Cedi page."],
-      ["📊", "Full click analytics ⭐ Premium", "Country, city, referrer, UTM campaign, device and browser for every click — know which ad actually worked."],
-      ["✏️", "Custom aliases & domains ⭐ Premium", "sniplink.xyz/promo instead of random characters. Memorable, trustworthy, clickable."],
-      ["🔒", "Password & expiry ⭐ Premium", "Lock sensitive links behind a password, set expiry dates and click limits for campaigns."],
-      ["📱", "QR codes & device redirects ⭐ Premium", "Turn any short link into a printable QR code for flyers, packaging and events."],
-      ["⚡", "Bulk, API, A/B & bio ⭐ Premium", "Shorten 100 links at once, automate with API keys, split-test destinations and publish a link-in-bio page."],
+      ["✏️", "Custom aliases ⭐ Pro", "sniplink.xyz/promo instead of random characters. Memorable, trustworthy, clickable — with 500 links a month on Pro."],
+      ["📊", "Advanced analytics ⭐ Pro", "Country, city, referrer, UTM campaign, device and browser for every click — know which ad actually worked."],
+      ["📱", "QR codes — free & customised", "Every plan gets a standard QR code for flyers, packaging and events. Pro adds custom colours and sizes."],
+      ["🔒", "Password & expiry ⭐ Pro", "Lock sensitive links behind a password, set expiry dates and click limits for campaigns."],
+      ["🎯", "UTM builder & CSV exports ⭐ Pro", "Build campaign-tagged URLs in seconds and export your links and clicks to CSV."],
+      ["🔀", "A/B rotation & link-in-bio ⭐ Pro", "Split-test two destinations and publish all your important links on one bio page."],
+      ["🌍", "Geo & device targeting 🚀 Business", "One link, different destination per country, region, city or device. Nigeria sees one page, Ghana sees another."],
+      ["⚡", "Bulk, API, domains & teams 🚀 Business", "Unlimited links, shorten in bulk, automate with API keys, use your own domain, invite your team and schedule links."],
     ].map(([icon, title, text]) => `
       <div class="feature"><div class="icon">${icon}</div><h3>${title}</h3><p>${text}</p></div>`).join("")}
     </div>
@@ -180,10 +195,11 @@ function viewHome() {
     <table>
       <tr><th>Feature</th><th>SnipLink</th><th>TinyURL</th><th>Bitly</th></tr>
       <tr><td>Free links</td><td>25 / month</td><td>Basic</td><td>Limited</td></tr>
-      <tr><td>Geo redirects</td><td>✅ City-level</td><td>❌</td><td>Paid tiers</td></tr>
-      <tr><td>Full analytics</td><td>✅ Premium</td><td>Limited</td><td>Paid tiers</td></tr>
-      <tr><td>QR codes &amp; passwords</td><td>✅ Premium</td><td>❌</td><td>Paid tiers</td></tr>
-      <tr><td>Naira pricing</td><td>✅ ₦5,000/mo</td><td>❌</td><td>❌</td></tr>
+      <tr><td>Geo &amp; device targeting</td><td>✅ Business, city-level</td><td>❌</td><td>Paid tiers</td></tr>
+      <tr><td>Advanced analytics</td><td>✅ Pro</td><td>Limited</td><td>Paid tiers</td></tr>
+      <tr><td>QR codes</td><td>✅ Free standard, Pro custom</td><td>❌</td><td>Paid tiers</td></tr>
+      <tr><td>Team accounts &amp; API</td><td>✅ Business</td><td>❌</td><td>Paid tiers</td></tr>
+      <tr><td>USD pricing</td><td>✅ Pro from $7/mo</td><td>❌</td><td>❌</td></tr>
     </table>
     <p class="hint" style="text-align:center">Read the full comparison on our
       <a href="https://blog.sniplink.xyz/sniplink-vs-tinyurl-bitly">blog</a>.</p>
@@ -192,11 +208,12 @@ function viewHome() {
   <section class="card">
     <h2 style="text-align:center">Frequently asked questions</h2>
     ${[
-      ["Is SnipLink free?", "Yes. The free plan shortens 25 links a month with click counts, and links never expire. Premium unlocks custom aliases, geo redirects, full analytics, QR codes, passwords, bulk shortening and API access."],
-      ["Do short links expire?", "No — links never expire unless you set an expiry date or click limit yourself (Premium)."],
-      ["Can I track who clicks?", "Free accounts see click counts. Premium shows country, region, city, referrer, UTM tags, device, browser, unique visitors and daily trends. Raw IP addresses are never stored."],
-      ["What is a geo redirect?", "One short link that sends visitors to different pages by location — city, region, country or continent — with a default for everyone else."],
-      ["How do I pay for Premium?", "By card in USD via Stripe ($9/month) or in Naira via Paystack (₦5,000/month), with yearly discounts."],
+      ["Is SnipLink free?", "Yes. The free plan shortens 25 links a month with basic click counts and standard QR codes, and links never expire. Pro ($7/month) adds 500 links a month, custom aliases, advanced analytics, QR customisation, a UTM builder, CSV exports, password/expiry controls, A/B rotation and a link-in-bio page. Business ($19/month) adds unlimited links, custom domains, bulk shortening, team accounts, geo & device targeting, API access and link scheduling."],
+      ["Do short links expire?", "No — links never expire unless you set an expiry date or click limit yourself (Pro and above). Business can also schedule links to activate and deactivate automatically."],
+      ["Can I track who clicks?", "Free accounts see basic click counts. Pro and above show country, region, city, referrer, UTM tags, device, browser, unique visitors and daily trends, with CSV exports. Raw IP addresses are never stored."],
+      ["What is a geo redirect?", "One short link that sends visitors to different pages by location — city, region, country or continent — with a default for everyone else. Geo and device targeting are Business features."],
+      ["How do I pay?", "By card in USD via Stripe: Pro is $7/month or $70/year, Business is $19/month or $190/year. Enterprise is custom — email support@sniplink.xyz."],
+      ["What happened to my old plan?", "Existing Premium subscribers now have Business, with every Business feature included."],
     ].map(([q, a]) => `<details style="border-bottom:1px solid var(--line);padding:12px 0">
       <summary style="font-weight:700;cursor:pointer;min-height:44px;display:flex;align-items:center">${q}</summary>
       <p class="hint" style="font-size:1rem">${a}</p></details>`).join("")}
@@ -229,8 +246,8 @@ function viewHome() {
     const out = document.getElementById("guest-result");
     const url = document.getElementById("guest-url").value.trim();
     const alias = document.getElementById("guest-alias").value.trim().toLowerCase();
-    if (alias && !isPremium()) {
-      out.innerHTML = `<div class="upsell">⭐ Custom aliases are a Premium feature.
+    if (alias && !hasPro()) {
+      out.innerHTML = `<div class="upsell">⭐ Custom aliases are a Pro feature.
         <a href="/pricing">Upgrade to claim sniplink.xyz/${esc(alias)}</a> — or clear the alias to shorten free.</div>`;
       return;
     }
@@ -267,7 +284,7 @@ function viewHome() {
         const instant = `${location.origin}${location.pathname}?r=${payload}`;
         out.innerHTML = `<div class="result"><div>Your short link:</div>
           <a href="${esc(instant)}" target="_blank" rel="noopener">${esc(instant)}</a>
-          <p class="hint">Accounts, analytics and premium features need the backend deployed — see the README.</p></div>`;
+          <p class="hint">Accounts, analytics and Pro/Business features need the backend deployed — see the README.</p></div>`;
       } else out.innerHTML = errorBox(err.message);
     }
   });
@@ -282,94 +299,136 @@ function viewFeatures() {
 }
 
 // ---------- pricing ----------
+const FALLBACK_PLANS = {
+  free: { linkLimitPerMonth: 25 },
+  pro: { linkLimitPerMonth: 500, prices: { monthly: { usd: 7 }, yearly: { usd: 70 } } },
+  business: { prices: { monthly: { usd: 19 }, yearly: { usd: 190 } } },
+  enterprise: {},
+  providers: {},
+};
 async function viewPricing() {
-  if (!plans) {
-    try { plans = await api("/api/plans"); }
-    catch {
-      plans = { free: { linkLimitPerMonth: 25 }, providers: {},
-        premium: { prices: { monthly: { usd: 9, ngn: 5000 },
-                             yearly: { usd: 79, ngn: 45000 } } } };
-    }
+  if (!plans || !plans.pro) {
+    try { plans = await api("/api/plans"); } catch { plans = FALLBACK_PLANS; }
   }
-  const p = plans.premium.prices;
+  const price = (tier, period) =>
+    plans?.[tier]?.prices?.[period]?.usd ?? FALLBACK_PLANS[tier].prices[period].usd;
+  const current = me ? myPlan() : null;
+  const stripeOff = plans?.providers?.stripe === false;
+  let period = "monthly";
+
+  const card = (tier, title, blurb, features, cta, cls = "") => `
+    <div class="plan ${cls} ${current === tier ? "current" : ""}">
+      ${current === tier ? '<span class="badge current-badge">Your current plan</span>' : ""}
+      <h2>${title}</h2>
+      <p class="hint">${blurb}</p>
+      ${tier === "free"
+        ? '<div class="price">$0</div><p class="hint">Forever free</p>'
+        : tier === "enterprise"
+        ? '<div class="price">Custom</div><p class="hint">Tailored to your team</p>'
+        : `<div class="price">$<span data-price="${tier}">${price(tier, period)}</span><span class="hint" data-per="${tier}">/month</span></div>
+           <p class="hint" data-alt="${tier}">or $${price(tier, "yearly")}/year — two months free</p>`}
+      <ul>${features.map((f) => f.startsWith("—")
+        ? `<li class="no">${f.slice(1).trim()}</li>` : `<li>${f}</li>`).join("")}</ul>
+      <div class="plan-cta">${cta}</div>
+    </div>`;
+
+  const paidCta = (tier, label) => {
+    if (current && planRank(current) >= planRank(tier))
+      return `<button disabled style="width:100%">${current === tier ? "Your current plan" : "Included in your plan"}</button>`;
+    if (!me) return `<a class="button-like gold" style="width:100%" href="/login">Log in to upgrade to ${label}</a>`;
+    if (stripeOff) return `<button disabled style="width:100%">Card checkout coming soon</button>`;
+    return `<button class="gold checkout-btn" style="width:100%" data-checkout="${tier}">Upgrade to ${label}</button>
+      <div data-checkout-error="${tier}"></div>`;
+  };
+
   app.innerHTML = `
   <h1 class="page" style="text-align:center">Simple pricing</h1>
-  <p class="hint" style="text-align:center">Start free. Upgrade for the full toolkit.
-     Pay by card worldwide (Stripe, USD) or in Naira (Paystack).</p>
-  <section class="pricing">
-    <div class="plan">
-      <h2>Free</h2>
-      <div class="price">$0</div>
-      <p class="hint">Forever free</p>
-      <ul>
-        <li>Shorten links</li>
-        <li>${plans.free.linkLimitPerMonth} links / month</li>
-        <li>Basic click count</li>
-        <li>Links never expire</li>
-        <li class="no">Custom aliases</li>
-        <li class="no">Geo redirects</li>
-        <li class="no">Full analytics</li>
-        <li class="no">QR codes, passwords, API</li>
-      </ul>
-      ${me && !isPremium()
-        ? '<button disabled>Your current plan</button>'
-        : '<a class="button-like" href="/signup">Create free account</a>'}
-    </div>
-    <div class="plan featured">
-      <h2>⭐ Premium</h2>
-      <div class="price">$${p.monthly.usd}<span class="hint">/month</span></div>
-      <p class="hint">or $${p.yearly.usd}/year · ₦${p.monthly.ngn.toLocaleString()}/month · ₦${p.yearly.ngn.toLocaleString()}/year</p>
-      <ul>
-        <li>Unlimited links</li>
-        <li>Custom aliases</li>
-        <li>Geo redirects (country / region / city)</li>
-        <li>Full analytics: geo, referrer, UTM, device</li>
-        <li>QR codes</li>
-        <li>Password-protected links</li>
-        <li>Link expiry & click limits</li>
-        <li>Bulk shortening (100 at once)</li>
-        <li>API access</li>
-        <li>Titles, tags & link editing</li>
-        <li>Device redirects & open-in-browser</li>
-        <li>Custom domains</li>
-        <li>A/B link rotation</li>
-        <li>Link-in-bio page</li>
-        <li>Broken-link email alerts</li>
-      </ul>
-      <div id="checkout-area">
-        ${isPremium()
-          ? `<p class="success">You're Premium${me.planExpiresAt
-              ? ` until ${new Date(me.planExpiresAt).toLocaleDateString()}` : ""} 🎉</p>`
-          : me ? `
-            <label for="plan-select">Billing period</label>
-            <select id="plan-select">
-              <option value="monthly">Monthly — $${p.monthly.usd} / ₦${p.monthly.ngn.toLocaleString()}</option>
-              <option value="yearly">Yearly — $${p.yearly.usd} / ₦${p.yearly.ngn.toLocaleString()} (best value)</option>
-            </select>
-            <div class="actions" style="margin-top:14px">
-              <button class="gold" id="pay-stripe">Pay with card (USD)</button>
-              <button class="gold" id="pay-paystack">Pay in Naira</button>
-            </div>
-            <div id="pay-error"></div>`
-          : '<a class="button-like gold" href="/signup">Sign up & upgrade</a>'}
-      </div>
-    </div>
-  </section>`;
-  for (const provider of ["stripe", "paystack"]) {
-    const btn = document.getElementById(`pay-${provider}`);
-    if (!btn) continue;
+  <p class="hint" style="text-align:center">Start free. Upgrade when you grow.
+     All prices in USD, paid securely by card via Stripe.</p>
+  <div class="billing-toggle" role="group" aria-label="Billing period">
+    <button type="button" data-period="monthly" class="active">Monthly</button>
+    <button type="button" data-period="yearly">Yearly <span class="badge pro">2 months free</span></button>
+  </div>
+  <section class="pricing pricing-4">
+    ${card("free", "Free", "For getting started", [
+      "Basic link shortening",
+      `${plans?.free?.linkLimitPerMonth ?? 25} links / month`,
+      "Basic click counts",
+      "Standard QR codes",
+      "Links never expire",
+      "— Custom aliases & advanced analytics",
+      "— Custom domains, teams & API",
+    ], current === "free"
+      ? '<button disabled style="width:100%">Your current plan</button>'
+      : current
+        ? '<button disabled style="width:100%">Included in your plan</button>'
+        : '<a class="button-like" style="width:100%" href="/signup">Create free account</a>')}
+    ${card("pro", "⭐ Pro", "For creators & marketers", [
+      `${plans?.pro?.linkLimitPerMonth ?? 500} links / month`,
+      "Custom aliases",
+      "Advanced analytics",
+      "QR code customisation",
+      "UTM builder",
+      "CSV exports",
+      "Password & expiry controls",
+      "A/B link rotation",
+      "Link-in-bio page",
+    ], paidCta("pro", "Pro"), "featured")}
+    ${card("business", "🚀 Business", "For teams & brands", [
+      "Unlimited links",
+      "Everything in Pro",
+      "Custom domains",
+      "Bulk shortening",
+      "Team accounts",
+      "Geo & device targeting",
+      "API access",
+      "Link scheduling",
+    ], paidCta("business", "Business"))}
+    ${card("enterprise", "🏢 Enterprise", "For larger organisations", [
+      "Everything in Business",
+      "Higher limits",
+      "Dedicated support",
+      "Advanced security",
+      "Custom integrations",
+      "Team permissions",
+    ], current === "enterprise"
+      ? '<button disabled style="width:100%">Your current plan</button>'
+      : `<a class="button-like" style="width:100%" href="mailto:support@sniplink.xyz?subject=${encodeURIComponent("SnipLink Enterprise enquiry")}">Contact us</a>`)}
+  </section>
+  <p class="hint" style="text-align:center">Existing Premium subscribers now have Business.
+     Questions? Email <a href="mailto:support@sniplink.xyz">support@sniplink.xyz</a>.</p>`;
+
+  app.querySelectorAll("[data-period]").forEach((b) => b.addEventListener("click", () => {
+    period = b.dataset.period;
+    app.querySelectorAll("[data-period]").forEach((x) =>
+      x.classList.toggle("active", x === b));
+    for (const tier of ["pro", "business"]) {
+      const el = app.querySelector(`[data-price="${tier}"]`);
+      if (el) el.textContent = price(tier, period);
+      const per = app.querySelector(`[data-per="${tier}"]`);
+      if (per) per.textContent = period === "monthly" ? "/month" : "/year";
+      const alt = app.querySelector(`[data-alt="${tier}"]`);
+      if (alt) alt.textContent = period === "monthly"
+        ? `or $${price(tier, "yearly")}/year — two months free`
+        : `equivalent to $${(price(tier, "yearly") / 12).toFixed(2)}/month`;
+    }
+  }));
+
+  app.querySelectorAll("[data-checkout]").forEach((btn) =>
     btn.addEventListener("click", async () => {
+      const tier = btn.dataset.checkout;
+      const label = btn.textContent;
       btn.disabled = true; btn.textContent = "Redirecting to checkout…";
       try {
-        const { checkoutUrl } = await api("/api/checkout", { method: "POST",
-          body: { provider, plan: document.getElementById("plan-select").value } });
-        location.href = checkoutUrl;
+        const data = await api("/api/checkout", { method: "POST",
+          body: { plan: tier, period, provider: "stripe" } });
+        location.href = data.checkoutUrl || data.url;
       } catch (err) {
-        document.getElementById("pay-error").innerHTML = errorBox(err.message);
-        btn.disabled = false; btn.textContent = provider === "stripe" ? "Pay with card (USD)" : "Pay in Naira";
+        const box = app.querySelector(`[data-checkout-error="${tier}"]`);
+        if (box) box.innerHTML = errorBox(err.message);
+        btn.disabled = false; btn.textContent = label;
       }
-    });
-  }
+    }));
 }
 
 // ---------- auth views ----------
@@ -544,11 +603,15 @@ async function viewCheckoutSuccess(params) {
       session_id: params.get("session_id") || "",
       reference: params.get("reference") || "" });
     const data = await api(`/api/checkout/verify?${qs}`);
-    me = data.user; renderNav();
+    if (data.user) { me = data.user; renderNav(); }
+    const tier = normPlan(data.plan || data.user?.plan || me?.plan);
+    const label = PLAN_LABEL[tier].replace(/^\S+\s/, "");
+    const unlocked = tier === "business" || tier === "enterprise"
+      ? "Unlimited links, custom domains, bulk shortening, team accounts, geo & device targeting, API access and link scheduling — plus everything in Pro."
+      : "500 links a month, custom aliases, advanced analytics, QR customisation, the UTM builder, CSV exports, password & expiry controls, A/B rotation and your link-in-bio page.";
     app.innerHTML = `<section class="card narrow" style="text-align:center">
-      <h1 class="page">${data.paid ? "⭐ You're Premium!" : "Payment not confirmed yet"}</h1>
-      <p class="hint">${data.paid
-        ? "All premium features are unlocked: geo redirects, full analytics, QR codes, passwords, bulk shortening and API access."
+      <h1 class="page">${data.paid ? `🎉 You're on ${label}!` : "Payment not confirmed yet"}</h1>
+      <p class="hint">${data.paid ? unlocked
         : "If you just paid, give it a few seconds and refresh — or check your dashboard."}</p>
       <p><a class="button-like primary" href="/dashboard">Go to my dashboard</a></p>
     </section>`;
@@ -730,7 +793,7 @@ function renderAdvancedStats(s) {
     <div class="adv-head">
       <div><div class="adv-title"><strong>${s.clicksLast24h ?? 0}</strong> tracked visits in the last day.</div>
       <div class="hint">Last update at ${updated} · ${total} total clicks · ${s.clicksLast7d ?? 0} in the last 7 days</div></div>
-      <span class="badge premium">Live analytics</span>
+      <span class="badge pro">Live analytics</span>
     </div>
     <div class="stats-grid adv-kpis">
       <div class="stat"><div class="num">${total}</div><div class="lbl">Total clicks</div></div>
@@ -769,75 +832,133 @@ function renderAdvancedStats(s) {
 
 async function viewDashboard() {
   if (!me) { navigate("/login"); return; }
-  const premium = isPremium();
-  const lock = premium ? "" : "disabled";
+  const pro = hasPro(), biz = hasBusiness();
+  const lockPro = pro ? "" : "disabled";
+  const lockBiz = biz ? "" : "disabled";
+  const proTag = pro ? "" : tierBadge("pro");
+  const bizTag = biz ? "" : tierBadge("business");
   app.innerHTML = `
   <div class="row-between">
     <h1 class="page">My links</h1>
-    <span class="badge ${premium ? "premium" : "free"}">${premium ? "⭐ Premium" : "Free plan"}</span>
+    ${planBadge(me.plan)}
   </div>
-  ${premium ? "" : `<div class="upsell"><strong>You're on the Free plan.</strong>
-    Custom aliases, geo redirects, full analytics, QR codes, passwords, bulk shortening
-    and API access are Premium. <a href="/pricing"><strong>Upgrade →</strong></a></div>`}
+  ${!pro ? `<div class="upsell"><strong>You're on the Free plan</strong> — 25 links a month,
+    basic click counts and standard QR codes. <strong>Pro</strong> adds custom aliases,
+    advanced analytics, QR customisation, UTM builder, CSV exports, password/expiry,
+    A/B rotation and link-in-bio. <strong>Business</strong> adds unlimited links, custom
+    domains, bulk, teams, geo &amp; device targeting, API and scheduling.
+    <a href="/pricing"><strong>See plans →</strong></a></div>`
+    : !biz ? `<div class="upsell"><strong>You're on Pro.</strong> Upgrade to
+    <strong>Business</strong> for unlimited links, custom domains, bulk shortening,
+    team accounts, geo &amp; device targeting, API access and link scheduling.
+    <a href="/pricing"><strong>Upgrade to Business →</strong></a></div>` : ""}
 
   <section class="card">
     <h2>Create a short link</h2>
     <form id="create-form">
       <label for="c-url">Long URL</label>
       <input id="c-url" type="url" required placeholder="https://example.com/a/very/long/page">
-      <label for="c-alias">Custom alias ${premium ? "" : '<span class="badge premium">Premium</span>'}</label>
-      <input id="c-alias" ${lock} placeholder="my-promo" maxlength="40">
-      <label for="c-title">Title ${premium ? "" : '<span class="badge premium">Premium</span>'}</label>
-      <input id="c-title" ${lock} placeholder="June campaign landing page">
+      <label for="c-alias">Custom alias ${proTag}</label>
+      <input id="c-alias" ${lockPro} placeholder="my-promo" maxlength="40">
+      <label for="c-title">Title ${proTag}</label>
+      <input id="c-title" ${lockPro} placeholder="June campaign landing page">
       <div class="shorten-row" style="margin-top:6px">
-        <div style="flex:1"><label for="c-password">Link password ${premium ? "" : '<span class="badge premium">Premium</span>'}</label>
-          <input id="c-password" ${lock} type="text" placeholder="Optional"></div>
-        <div style="flex:1"><label for="c-expiry">Expires ${premium ? "" : '<span class="badge premium">Premium</span>'}</label>
-          <input id="c-expiry" ${lock} type="date"></div>
-        <div style="flex:1"><label for="c-limit">Click limit ${premium ? "" : '<span class="badge premium">Premium</span>'}</label>
-          <input id="c-limit" ${lock} type="number" min="1" placeholder="Optional"></div>
+        <div style="flex:1"><label for="c-password">Link password ${proTag}</label>
+          <input id="c-password" ${lockPro} type="text" placeholder="Optional"></div>
+        <div style="flex:1"><label for="c-expiry">Expires ${proTag}</label>
+          <input id="c-expiry" ${lockPro} type="date"></div>
+        <div style="flex:1"><label for="c-limit">Click limit ${proTag}</label>
+          <input id="c-limit" ${lockPro} type="number" min="1" placeholder="Optional"></div>
       </div>
-      <fieldset class="geo-box ${premium ? "" : "locked"}">
-        <legend>🌍 Geo redirects ${premium ? "" : '<span class="badge premium">Premium</span>'}</legend>
+      <fieldset class="geo-box ${biz ? "" : "locked"}">
+        <legend>🗓️ Link scheduling ${bizTag}</legend>
+        <p class="hint">Activate and deactivate this link automatically.</p>
+        <div class="shorten-row">
+          <div style="flex:1"><label for="c-activate">Activate at</label>
+            <input id="c-activate" ${lockBiz} type="datetime-local"></div>
+          <div style="flex:1"><label for="c-deactivate">Deactivate at</label>
+            <input id="c-deactivate" ${lockBiz} type="datetime-local"></div>
+        </div>
+      </fieldset>
+      <fieldset class="geo-box ${biz ? "" : "locked"}">
+        <legend>🌍 Geo redirects ${bizTag}</legend>
         <p class="hint">Send visitors from a country, region or city to a different link.
            Most specific match wins: city → region → country.</p>
         <div id="geo-rules"></div>
-        <button type="button" id="add-geo" ${lock}>+ Add geo rule</button>
+        <button type="button" id="add-geo" ${lockBiz}>+ Add geo rule</button>
       </fieldset>
-      <fieldset class="geo-box ${premium ? "" : "locked"}">
-        <legend>📱 Device redirects ${premium ? "" : '<span class="badge premium">Premium</span>'}</legend>
-        <label>Android destination</label><input id="c-android" ${lock} type="url" placeholder="https://play.google.com/…">
-        <label>iPhone / iOS destination</label><input id="c-ios" ${lock} type="url" placeholder="https://apps.apple.com/…">
-        <label>Desktop destination</label><input id="c-desktop" ${lock} type="url" placeholder="https://example.com/desktop">
-        <label style="display:flex;gap:8px;align-items:center;margin-top:10px">
-          <input id="c-inapp" type="checkbox" style="width:auto"> Show “open in Chrome/Safari” page inside in-app browsers (Instagram, TikTok…)</label>
+      <fieldset class="geo-box ${biz ? "" : "locked"}">
+        <legend>📱 Device redirects ${bizTag}</legend>
+        <label>Android destination</label><input id="c-android" ${lockBiz} type="url" placeholder="https://play.google.com/…">
+        <label>iPhone / iOS destination</label><input id="c-ios" ${lockBiz} type="url" placeholder="https://apps.apple.com/…">
+        <label>Desktop destination</label><input id="c-desktop" ${lockBiz} type="url" placeholder="https://example.com/desktop">
       </fieldset>
-      <fieldset class="geo-box ${premium ? "" : "locked"}">
-        <legend>🔀 A/B rotation & custom domain ${premium ? "" : '<span class="badge premium">Premium</span>'}</legend>
-        <label>Variant B destination</label><input id="c-ab-url" ${lock} type="url" placeholder="https://example.com/variant-b">
-        <label>% of clicks to variant B</label><input id="c-ab-weight" ${lock} type="number" min="0" max="100" value="50">
+      <label style="display:flex;gap:8px;align-items:center;margin-top:14px">
+        <input id="c-inapp" type="checkbox" style="width:auto"> Show “open in Chrome/Safari” page inside in-app browsers (Instagram, TikTok…)</label>
+      <fieldset class="geo-box ${pro ? "" : "locked"}">
+        <legend>🔀 A/B rotation ${proTag}</legend>
+        <label>Variant B destination</label><input id="c-ab-url" ${lockPro} type="url" placeholder="https://example.com/variant-b">
+        <label>% of clicks to variant B</label><input id="c-ab-weight" ${lockPro} type="number" min="0" max="100" value="50">
+      </fieldset>
+      <fieldset class="geo-box ${biz ? "" : "locked"}">
+        <legend>🌐 Custom domain ${bizTag}</legend>
         <label>Custom domain <span class="optional">(verified domains only — manage below)</span></label>
-        <input id="c-domain" ${lock} placeholder="go.yourbrand.com">
+        <input id="c-domain" ${lockBiz} placeholder="go.yourbrand.com">
       </fieldset>
       <div id="create-msg"></div>
       <button class="primary" style="margin-top:18px;padding:13px 26px">Shorten link</button>
     </form>
-    ${premium ? `<hr style="border:0;border-top:1px solid var(--line);margin:24px 0">
-    <h3>⚡ Bulk shorten</h3>
-    <textarea id="bulk-urls" rows="4" placeholder="One URL per line (up to 100)"></textarea>
+    <hr style="border:0;border-top:1px solid var(--line);margin:24px 0">
+    <h3>⚡ Bulk shorten ${bizTag}</h3>
+    ${biz ? `<textarea id="bulk-urls" rows="4" placeholder="One URL per line (up to 100)"></textarea>
     <div id="bulk-msg"></div>
-    <button id="bulk-btn" style="margin-top:10px">Shorten all</button>` : ""}
+    <button id="bulk-btn" style="margin-top:10px">Shorten all</button>`
+      : lockNote("business", "Bulk shortening")}
   </section>
 
   <section class="card">
     <div class="row-between"><h2>Your links</h2>
-      <input id="link-search" type="search" placeholder="Search links…" style="max-width:260px"></div>
+      <span class="actions">
+        <input id="link-search" type="search" placeholder="Search links…" style="max-width:220px">
+        ${pro ? '<a class="button-like small" href="/api/export/links.csv" download>⬇ Export CSV</a>'
+              : '<a class="button-like small" href="/pricing">🔒 Export CSV · Pro</a>'}
+      </span></div>
     <div id="links-area"><p class="hint">Loading…</p></div>
   </section>
 
-  ${premium ? `<section class="card">
-    <h2>🌐 Custom domains</h2>
-    <p class="hint">Use your own domain (e.g. go.yourbrand.com) for branded short links.
+  <section class="card">
+    <h2>🎯 UTM builder ${proTag}</h2>
+    ${pro ? `<p class="hint">Tag a destination URL with campaign parameters, then shorten it.</p>
+    <form id="utm-form">
+      <label for="utm-url">Destination URL</label>
+      <input id="utm-url" type="url" required placeholder="https://example.com/landing">
+      <div class="shorten-row">
+        <div style="flex:1"><label for="utm-source">Source</label>
+          <input id="utm-source" placeholder="instagram"></div>
+        <div style="flex:1"><label for="utm-medium">Medium</label>
+          <input id="utm-medium" placeholder="social"></div>
+        <div style="flex:1"><label for="utm-campaign">Campaign</label>
+          <input id="utm-campaign" placeholder="june-promo"></div>
+      </div>
+      <div class="shorten-row">
+        <div style="flex:1"><label for="utm-term">Term <span class="optional">(optional)</span></label>
+          <input id="utm-term" placeholder="running+shoes"></div>
+        <div style="flex:1"><label for="utm-content">Content <span class="optional">(optional)</span></label>
+          <input id="utm-content" placeholder="banner-a"></div>
+      </div>
+      <div id="utm-msg"></div>
+      <button class="primary" style="margin-top:16px">Build UTM URL</button>
+    </form>` : lockNote("pro", "The UTM builder")}
+  </section>
+
+  <section class="card">
+    <h2>👥 Team ${bizTag}</h2>
+    <div id="team-area"><p class="hint">Loading…</p></div>
+  </section>
+
+  <section class="card">
+    <h2>🌐 Custom domains ${bizTag}</h2>
+    ${biz ? `<p class="hint">Use your own domain (e.g. go.yourbrand.com) for branded short links.
       Add the domain, publish the TXT record we give you to prove ownership, verify,
       then point the domain at SnipLink with a CNAME to sniplink.xyz. Final activation
       on Cloudflare (custom hostname) may also be required before links resolve on it.</p>
@@ -845,11 +966,13 @@ async function viewDashboard() {
     <form id="domain-form"><label>Domain</label>
       <input id="domain-input" placeholder="go.yourbrand.com" required>
       <div id="domain-msg"></div>
-      <button class="primary" style="margin-top:12px">Add domain</button></form>
+      <button class="primary" style="margin-top:12px">Add domain</button></form>`
+      : lockNote("business", "Custom domains")}
   </section>
+
   <section class="card">
-    <h2>🔗 Link-in-bio page</h2>
-    <p class="hint">Publish your chosen links at sniplink.xyz/bio/yourname.</p>
+    <h2>🔗 Link-in-bio page ${proTag}</h2>
+    ${pro ? `<p class="hint">Publish your chosen links at sniplink.xyz/bio/yourname.</p>
     <form id="bio-form">
       <label>Username</label><input id="bio-username" placeholder="yourname" required>
       <label>Page title</label><input id="bio-title" placeholder="Your name / brand">
@@ -858,18 +981,19 @@ async function viewDashboard() {
       <input id="bio-links" placeholder="promo, shop, whatsapp">
       <div id="bio-msg"></div>
       <button class="primary" style="margin-top:12px">Save bio page</button>
-    </form>
+    </form>` : lockNote("pro", "The link-in-bio page")}
   </section>
+
   <section class="card">
-    <h2>🔑 API access</h2>
-    <p class="hint">Create links from your own tools:
+    <h2>🔑 API access ${bizTag}</h2>
+    ${biz ? `<p class="hint">Create links from your own tools:
       <code>POST /api/links</code> with header <code>x-api-key: YOUR_KEY</code></p>
     <div id="api-keys"></div>
     <div class="actions" style="margin-top:12px">
       <button id="new-key">Generate API key</button>
     </div>
-    <div id="key-msg"></div>
-  </section>` : ""}`;
+    <div id="key-msg"></div>` : lockNote("business", "API access")}
+  </section>`;
 
   document.getElementById("add-geo")?.addEventListener("click", () =>
     document.getElementById("geo-rules").appendChild(geoRuleRow()));
@@ -877,8 +1001,9 @@ async function viewDashboard() {
   document.getElementById("create-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const msg = document.getElementById("create-msg");
-    const body = { url: document.getElementById("c-url").value };
-    if (premium) {
+    const body = { url: document.getElementById("c-url").value,
+      openInBrowser: document.getElementById("c-inapp")?.checked || false };
+    if (pro) {
       const alias = document.getElementById("c-alias").value.trim();
       const title = document.getElementById("c-title").value.trim();
       const password = document.getElementById("c-password").value;
@@ -889,6 +1014,12 @@ async function viewDashboard() {
       if (password) body.password = password;
       if (expiry) body.expiresAt = expiry;
       if (limit) body.clickLimit = Number(limit);
+      if (document.getElementById("c-ab-url").value) {
+        body.abVariantUrl = document.getElementById("c-ab-url").value;
+        body.abWeight = Number(document.getElementById("c-ab-weight").value || 50);
+      }
+    }
+    if (biz) {
       const geo = collectGeoRules();
       if (geo.length) body.geoRedirects = geo;
       const device = {};
@@ -896,21 +1027,20 @@ async function viewDashboard() {
       if (document.getElementById("c-ios").value) device.ios = document.getElementById("c-ios").value;
       if (document.getElementById("c-desktop").value) device.desktop = document.getElementById("c-desktop").value;
       if (Object.keys(device).length) body.deviceRedirects = device;
-      if (document.getElementById("c-ab-url").value) {
-        body.abVariantUrl = document.getElementById("c-ab-url").value;
-        body.abWeight = Number(document.getElementById("c-ab-weight").value || 50);
-      }
       if (document.getElementById("c-domain").value.trim())
         body.customDomain = document.getElementById("c-domain").value.trim();
-      body.openInBrowser = document.getElementById("c-inapp").checked;
+      const activate = document.getElementById("c-activate").value;
+      const deactivate = document.getElementById("c-deactivate").value;
+      if (activate) body.activateAt = new Date(activate).toISOString();
+      if (deactivate) body.deactivateAt = new Date(deactivate).toISOString();
     }
-    if (!premium) body.openInBrowser = document.getElementById("c-inapp")?.checked || false;
     try {
       const { link } = await api("/api/links", { method: "POST", body });
       msg.innerHTML = `<div class="result">Created:
         <a href="${esc(link.shortUrl)}" target="_blank" rel="noopener">${esc(link.shortUrl)}</a></div>`;
       e.target.reset();
-      document.getElementById("geo-rules").innerHTML = "";
+      const geoBox = document.getElementById("geo-rules");
+      if (geoBox) geoBox.innerHTML = "";
       loadMyLinks();
     } catch (err) { msg.innerHTML = errorBox(err.message); }
   });
@@ -924,14 +1054,123 @@ async function viewDashboard() {
       msg.innerHTML = `<div class="result">${data.links.map((l) =>
         `<div><a href="${esc(l.shortUrl)}" target="_blank" rel="noopener">${esc(l.shortUrl)}</a>
          <span class="hint">→ ${esc(l.url)}</span></div>`).join("")}
-        ${data.errors.map((e) => `<div class="error">${esc(e.url)}: ${esc(e.error)}</div>`).join("")}</div>`;
+        ${(data.errors || []).map((e) => `<div class="error">${esc(e.url)}: ${esc(e.error)}</div>`).join("")}</div>`;
       loadMyLinks();
+    } catch (err) { msg.innerHTML = errorBox(err.message); }
+  });
+
+  document.getElementById("utm-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("utm-msg");
+    const body = { url: document.getElementById("utm-url").value.trim() };
+    for (const k of ["source", "medium", "campaign", "term", "content"]) {
+      const v = document.getElementById(`utm-${k}`).value.trim();
+      if (v) body[k] = v;
+    }
+    try {
+      const data = await api("/api/utm/build", { method: "POST", body });
+      const built = data.url || data.utmUrl || data.result || "";
+      if (!built) throw new Error("No URL returned.");
+      msg.innerHTML = `<div class="result"><div>Your UTM URL:</div>
+        <a href="${esc(built)}" target="_blank" rel="noopener">${esc(built)}</a>
+        <div class="actions" style="margin-top:10px">
+          <button type="button" id="utm-copy">Copy</button>
+          <button type="button" id="utm-use">Use in link creator ↑</button>
+        </div></div>`;
+      document.getElementById("utm-copy").addEventListener("click", (ev) => {
+        navigator.clipboard.writeText(built).catch(() => {});
+        ev.target.textContent = "Copied ✓";
+      });
+      document.getElementById("utm-use").addEventListener("click", () => {
+        const input = document.getElementById("c-url");
+        input.value = built;
+        input.scrollIntoView({ behavior: "smooth", block: "center" });
+        input.focus();
+      });
     } catch (err) { msg.innerHTML = errorBox(err.message); }
   });
 
   document.getElementById("link-search").addEventListener("input", loadMyLinks);
   loadMyLinks();
-  if (premium) { loadApiKeys(); loadDomains(); loadBio(); }
+  loadTeam();
+  if (biz) { loadApiKeys(); loadDomains(); }
+  if (pro) loadBio();
+}
+
+async function loadTeam() {
+  const area = document.getElementById("team-area");
+  if (!area) return;
+  const biz = hasBusiness();
+  let data = null;
+  try { data = await api("/api/team"); } catch (err) {
+    area.innerHTML = biz ? errorBox(err.message) : lockNote("business", "Team accounts");
+    return;
+  }
+  const team = data.team || data;
+  const members = data.members || team.members || (Array.isArray(data) ? data : []);
+  const invites = data.invites || team.invites || [];
+  const ownerEmail = data.owner?.email || team.owner?.email || data.ownerEmail || team.ownerEmail || "";
+  const myRole = data.role || team.role || data.myRole || "";
+  const isOwner = data.isOwner === true || team.isOwner === true || myRole === "owner"
+    || (ownerEmail && me && ownerEmail.toLowerCase() === me.email.toLowerCase());
+  const hasWorkspace = members.length > 0 || !!ownerEmail || !!data.team || !!myRole;
+  if (!biz && !hasWorkspace) { area.innerHTML = lockNote("business", "Team accounts"); return; }
+  const canManage = biz && (isOwner || myRole === "admin" || (!ownerEmail && !myRole));
+  const memberRow = (m) => {
+    const email = m.email || m.userEmail || "";
+    return `<div class="row-between" style="padding:8px 0;border-bottom:1px solid var(--line)">
+      <span><strong>${esc(m.name || email)}</strong>
+        ${m.name ? `<span class="hint" style="display:block">${esc(email)}</span>` : ""}
+        <span class="badge free">${esc(m.role || "member")}</span>
+        ${m.status && m.status !== "active" ? `<span class="badge free">${esc(m.status)}</span>` : ""}</span>
+      ${canManage && email && email.toLowerCase() !== (me?.email || "").toLowerCase()
+        && email.toLowerCase() !== ownerEmail.toLowerCase()
+        ? `<button class="small danger" data-team-remove="${esc(email)}">Remove</button>` : ""}
+    </div>`;
+  };
+  area.innerHTML = `
+    ${!canManage ? `<p class="hint">You're a member of ${ownerEmail
+      ? `<strong>${esc(ownerEmail)}</strong>'s` : "a shared"} SnipLink workspace.
+      Links you create here belong to the workspace; the workspace owner manages
+      members and billing.</p>` : `<p class="hint">Invite teammates to share this
+      workspace. They'll be able to work with the team's links.</p>`}
+    ${ownerEmail ? `<div class="row-between" style="padding:8px 0;border-bottom:1px solid var(--line)">
+      <span><strong>${esc(ownerEmail)}</strong> <span class="badge business">owner</span></span></div>` : ""}
+    ${members.length ? members.map(memberRow).join("")
+      : '<p class="hint">No team members yet.</p>'}
+    ${invites.length ? `<h3 style="margin-top:16px">Pending invites</h3>${invites.map(memberRow).join("")}` : ""}
+    ${canManage ? `<form id="team-invite-form" style="margin-top:16px">
+      <label for="team-email">Invite by email</label>
+      <div class="shorten-row">
+        <input id="team-email" type="email" required placeholder="teammate@example.com" style="flex:2">
+        <select id="team-role" style="flex:1" aria-label="Team role">
+          <option value="member">Member</option>
+          <option value="admin">Admin</option>
+        </select>
+        <button class="primary" type="submit">Send invite</button>
+      </div>
+      <div id="team-msg"></div>
+    </form>` : ""}`;
+  area.querySelectorAll("[data-team-remove]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      if (!confirm(`Remove ${b.dataset.teamRemove} from the team?`)) return;
+      try {
+        await api(`/api/team/members/${encodeURIComponent(b.dataset.teamRemove)}`,
+          { method: "DELETE" });
+        loadTeam();
+      } catch (err) { alert(err.message); }
+    }));
+  document.getElementById("team-invite-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("team-msg");
+    try {
+      await api("/api/team/invite", { method: "POST", body: {
+        email: document.getElementById("team-email").value.trim(),
+        role: document.getElementById("team-role").value } });
+      msg.innerHTML = '<p class="success">Invite sent ✓</p>';
+      setTimeout(loadTeam, 600);
+    } catch (err) { msg.innerHTML = errorBox(err.message); }
+  });
 }
 
 async function loadMyLinks() {
@@ -954,7 +1193,7 @@ async function loadMyLinks() {
       ${shown.map((l) => `<tr>
         <td><a href="${esc(l.shortUrl)}" target="_blank" rel="noopener">/${esc(l.alias)}</a>
           ${l.banned ? '<span class="badge banned">Banned</span>' : ""}
-          ${l.hasPassword ? "🔒" : ""}${l.geoRedirects.length ? " 🌍" : ""}
+          ${l.hasPassword ? "🔒" : ""}${(l.geoRedirects || []).length ? " 🌍" : ""}${l.activateAt || l.deactivateAt ? " 🗓️" : ""}
           ${l.title ? `<div class="dest">${esc(l.title)}</div>` : ""}</td>
         <td><div class="dest">${esc(l.url)}</div></td>
         <td><strong>${l.clicks}</strong></td>
@@ -962,8 +1201,9 @@ async function loadMyLinks() {
         <td><div class="actions">
           <button class="small" data-copy="${esc(l.shortUrl)}">Copy</button>
           <button class="small" data-stats="${esc(l.alias)}">📊 Stats</button>
-          ${isPremium() ? `<button class="small" data-qr="${esc(l.alias)}">QR</button>
-          <button class="small" data-edit="${esc(l.alias)}">Edit</button>` : ""}
+          <button class="small" data-qr="${esc(l.alias)}">QR</button>
+          ${hasPro() ? `<button class="small" data-edit="${esc(l.alias)}">Edit</button>
+          <a class="button-like small" href="/api/links/${encodeURIComponent(l.alias)}/export.csv" download>CSV</a>` : ""}
           <button class="small danger" data-delete="${esc(l.alias)}">Delete</button>
         </div></td></tr>
         <tr id="detail-${esc(l.alias)}" hidden><td colspan="5"></td></tr>`).join("")}
@@ -983,16 +1223,50 @@ async function loadMyLinks() {
     area.querySelectorAll("[data-stats]").forEach((b) =>
       b.addEventListener("click", () => toggleStats(b.dataset.stats)));
     area.querySelectorAll("[data-qr]").forEach((b) =>
-      b.addEventListener("click", () => {
-        const row = document.getElementById(`detail-${b.dataset.qr}`);
-        row.hidden = !row.hidden;
-        row.firstElementChild.innerHTML =
-          `<img class="qr" alt="QR code" src="/api/qr/${encodeURIComponent(b.dataset.qr)}">
-           <p class="hint">Right-click / long-press to save the QR code.</p>`;
-      }));
+      b.addEventListener("click", () => showQr(b.dataset.qr)));
     area.querySelectorAll("[data-edit]").forEach((b) =>
       b.addEventListener("click", () => toggleEdit(b.dataset.edit, links)));
   } catch (err) { area.innerHTML = errorBox(err.message); }
+}
+
+function showQr(alias) {
+  const row = document.getElementById(`detail-${alias}`);
+  if (!row.hidden && row.dataset.mode === "qr") { row.hidden = true; return; }
+  row.hidden = false; row.dataset.mode = "qr";
+  const base = `/api/qr/${encodeURIComponent(alias)}`;
+  row.firstElementChild.innerHTML = `
+    <div class="qr-box">
+      <img class="qr" id="qr-img-${esc(alias)}" alt="QR code for /${esc(alias)}" src="${base}">
+      <div class="qr-controls">
+        ${hasPro() ? `
+        <label>Foreground colour
+          <input type="color" id="qr-color-${esc(alias)}" value="#123a54"></label>
+        <label>Background colour
+          <input type="color" id="qr-bg-${esc(alias)}" value="#ffffff"></label>
+        <label>Size
+          <select id="qr-size-${esc(alias)}">
+            <option value="256">256 px</option>
+            <option value="512" selected>512 px</option>
+            <option value="1024">1024 px</option>
+          </select></label>
+        <div class="actions">
+          <button type="button" class="small" id="qr-apply-${esc(alias)}">Apply customisation</button>
+          <a class="button-like small" id="qr-download-${esc(alias)}" href="${base}" download>Download QR</a>
+        </div>
+        <p class="hint">Custom QR colours and sizes are included with Pro.</p>`
+        : `<a class="button-like small" href="${base}" download>Download QR</a>
+           <p class="hint">Standard QR codes are free on every plan.
+             🔒 Custom colours and sizes are a <a href="/pricing"><strong>Pro feature →</strong></a></p>`}
+      </div>
+    </div>`;
+  document.getElementById(`qr-apply-${alias}`)?.addEventListener("click", () => {
+    const color = document.getElementById(`qr-color-${alias}`).value.replace("#", "");
+    const bgcolor = document.getElementById(`qr-bg-${alias}`).value.replace("#", "");
+    const size = document.getElementById(`qr-size-${alias}`).value;
+    const src = `${base}?color=${encodeURIComponent(color)}&bgcolor=${encodeURIComponent(bgcolor)}&size=${encodeURIComponent(size)}`;
+    document.getElementById(`qr-img-${alias}`).src = src;
+    document.getElementById(`qr-download-${alias}`).href = src;
+  });
 }
 
 async function toggleStats(alias) {
@@ -1002,7 +1276,7 @@ async function toggleStats(alias) {
   row.firstElementChild.innerHTML = "<p class='hint'>Loading stats…</p>";
   try {
     const s = await api(`/api/my/links/${alias}/stats`);
-    if (!isPremium()) {
+    if (!hasPro()) {
       row.firstElementChild.innerHTML = `
         <div class="stats-grid">
           <div class="stat"><div class="num">${s.clicks}</div><div class="lbl">Total clicks</div></div>
@@ -1010,9 +1284,9 @@ async function toggleStats(alias) {
             ? new Date(s.lastClickAt).toLocaleDateString() : "—"}</div>
             <div class="lbl">Last click</div></div>
         </div>
-        <div class="upsell">⭐ <strong>Premium analytics</strong> shows country, city,
-          referrer, UTM campaign, device and daily trends.
-          <a href="/pricing"><strong>Upgrade →</strong></a></div>`;
+        <div class="upsell">⭐ <strong>Advanced analytics (Pro)</strong> shows country, city,
+          referrer, UTM campaign, device and daily trends, with CSV exports.
+          <a href="/pricing"><strong>Upgrade to Pro →</strong></a></div>`;
       return;
     }
     row.firstElementChild.innerHTML = renderAdvancedStats(s);
@@ -1024,37 +1298,62 @@ function toggleEdit(alias, links) {
   const row = document.getElementById(`detail-${alias}`);
   if (!row.hidden && row.dataset.mode === "edit") { row.hidden = true; return; }
   row.hidden = false; row.dataset.mode = "edit";
+  const pro = hasPro(), biz = hasBusiness();
+  const lockPro = pro ? "" : "disabled", lockBiz = biz ? "" : "disabled";
+  const proTag = pro ? "" : tierBadge("pro"), bizTag = biz ? "" : tierBadge("business");
+  const localInput = (v) => {
+    if (!v) return "";
+    const d = new Date(v);
+    if (Number.isNaN(d)) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
   row.firstElementChild.innerHTML = `
     <form id="edit-${alias}">
       <label>Destination URL (default for everyone else)</label>
       <input name="url" value="${esc(link.url)}" required>
-      <label>Title</label>
-      <input name="title" value="${esc(link.title || "")}">
-      <fieldset class="geo-box">
-        <legend>🌍 Geo redirects</legend>
+      <label>Title ${proTag}</label>
+      <input name="title" ${lockPro} value="${esc(link.title || "")}">
+      <fieldset class="geo-box ${biz ? "" : "locked"}">
+        <legend>🗓️ Link scheduling ${bizTag}</legend>
+        <div class="shorten-row">
+          <div style="flex:1"><label>Activate at</label>
+            <input name="activateAt" ${lockBiz} type="datetime-local" value="${localInput(link.activateAt)}"></div>
+          <div style="flex:1"><label>Deactivate at</label>
+            <input name="deactivateAt" ${lockBiz} type="datetime-local" value="${localInput(link.deactivateAt)}"></div>
+        </div>
+      </fieldset>
+      <fieldset class="geo-box ${biz ? "" : "locked"}">
+        <legend>🌍 Geo redirects ${bizTag}</legend>
         <p class="hint">Send visitors from a country, region or city to a different
           destination. Most specific match wins: city → region → country → default.</p>
         <div id="edit-geo-${alias}"></div>
-        <button type="button" class="small" id="edit-add-geo-${alias}">+ Add geo rule</button>
+        <button type="button" class="small" id="edit-add-geo-${alias}" ${lockBiz}>+ Add geo rule</button>
       </fieldset>
-      <label>Password <span class="optional">(leave blank to keep, type REMOVE to clear)</span></label>
-      <input name="password" placeholder="${link.hasPassword ? "Currently password protected" : "No password"}">
-      <label>Expiry date <span class="optional">(optional)</span></label>
-      <input name="expiresAt" type="date" value="${link.expiresAt ? new Date(link.expiresAt).toISOString().slice(0, 10) : ""}">
-      <label>Click limit <span class="optional">(optional)</span></label>
-      <input name="clickLimit" type="number" min="1" value="${link.clickLimit || ""}">
-      <label>Android destination</label>
-      <input name="android" value="${esc(link.deviceRedirects?.android || "")}">
-      <label>iPhone / iOS destination</label>
-      <input name="ios" value="${esc(link.deviceRedirects?.ios || "")}">
-      <label>Desktop destination</label>
-      <input name="desktop" value="${esc(link.deviceRedirects?.desktop || "")}">
-      <label>A/B variant B destination</label>
-      <input name="abVariantUrl" value="${esc(link.abVariantUrl || "")}">
-      <label>% of clicks to variant B</label>
-      <input name="abWeight" type="number" min="0" max="100" value="${link.abWeight ?? 50}">
-      <label>Custom domain <span class="optional">(verified, blank for sniplink.xyz)</span></label>
-      <input name="customDomain" value="${esc(link.customDomain || "")}">
+      <label>Password ${proTag} <span class="optional">(leave blank to keep, type REMOVE to clear)</span></label>
+      <input name="password" ${lockPro} placeholder="${link.hasPassword ? "Currently password protected" : "No password"}">
+      <label>Expiry date ${proTag} <span class="optional">(optional)</span></label>
+      <input name="expiresAt" ${lockPro} type="date" value="${link.expiresAt ? new Date(link.expiresAt).toISOString().slice(0, 10) : ""}">
+      <label>Click limit ${proTag} <span class="optional">(optional)</span></label>
+      <input name="clickLimit" ${lockPro} type="number" min="1" value="${link.clickLimit || ""}">
+      <fieldset class="geo-box ${biz ? "" : "locked"}">
+        <legend>📱 Device redirects ${bizTag}</legend>
+        <label>Android destination</label>
+        <input name="android" ${lockBiz} value="${esc(link.deviceRedirects?.android || "")}">
+        <label>iPhone / iOS destination</label>
+        <input name="ios" ${lockBiz} value="${esc(link.deviceRedirects?.ios || "")}">
+        <label>Desktop destination</label>
+        <input name="desktop" ${lockBiz} value="${esc(link.deviceRedirects?.desktop || "")}">
+      </fieldset>
+      <fieldset class="geo-box ${pro ? "" : "locked"}">
+        <legend>🔀 A/B rotation ${proTag}</legend>
+        <label>A/B variant B destination</label>
+        <input name="abVariantUrl" ${lockPro} value="${esc(link.abVariantUrl || "")}">
+        <label>% of clicks to variant B</label>
+        <input name="abWeight" ${lockPro} type="number" min="0" max="100" value="${link.abWeight ?? 50}">
+      </fieldset>
+      <label>Custom domain ${bizTag} <span class="optional">(verified, blank for sniplink.xyz)</span></label>
+      <input name="customDomain" ${lockBiz} value="${esc(link.customDomain || "")}">
       <label style="display:flex;gap:8px;align-items:center">
         <input name="openInBrowser" type="checkbox" style="width:auto" ${link.openInBrowser ? "checked" : ""}>
         Show “open in Chrome/Safari” page in in-app browsers</label>
@@ -1069,21 +1368,27 @@ function toggleEdit(alias, links) {
   document.getElementById(`edit-${alias}`).addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    const device = {};
-    for (const k of ["android", "ios", "desktop"])
-      if (fd.get(k)) device[k] = fd.get(k);
-    const body = { url: fd.get("url"), title: fd.get("title"),
-      geoRedirects: collectGeoRules(geoBox),
-      deviceRedirects: device,
-      abVariantUrl: fd.get("abVariantUrl") || null,
-      abWeight: Number(fd.get("abWeight") || 50),
-      customDomain: fd.get("customDomain") || null,
-      openInBrowser: !!fd.get("openInBrowser"),
-      expiresAt: fd.get("expiresAt") || null,
-      clickLimit: fd.get("clickLimit") ? Number(fd.get("clickLimit")) : null };
-    const pw = fd.get("password");
-    if (pw === "REMOVE") body.password = "";
-    else if (pw) body.password = pw;
+    const body = { url: fd.get("url"), openInBrowser: !!fd.get("openInBrowser") };
+    if (pro) {
+      body.title = fd.get("title");
+      body.abVariantUrl = fd.get("abVariantUrl") || null;
+      body.abWeight = Number(fd.get("abWeight") || 50);
+      body.expiresAt = fd.get("expiresAt") || null;
+      body.clickLimit = fd.get("clickLimit") ? Number(fd.get("clickLimit")) : null;
+      const pw = fd.get("password");
+      if (pw === "REMOVE") body.password = "";
+      else if (pw) body.password = pw;
+    }
+    if (biz) {
+      const device = {};
+      for (const k of ["android", "ios", "desktop"])
+        if (fd.get(k)) device[k] = fd.get(k);
+      body.geoRedirects = collectGeoRules(geoBox);
+      body.deviceRedirects = device;
+      body.customDomain = fd.get("customDomain") || null;
+      body.activateAt = fd.get("activateAt") ? new Date(fd.get("activateAt")).toISOString() : null;
+      body.deactivateAt = fd.get("deactivateAt") ? new Date(fd.get("deactivateAt")).toISOString() : null;
+    }
     try {
       await api(`/api/my/links/${alias}`, { method: "PATCH", body });
       loadMyLinks();
@@ -1102,7 +1407,7 @@ async function loadDomains() {
     area.innerHTML = domains.length ? domains.map((d) => `
       <div class="row-between" style="padding:8px 0;border-bottom:1px solid var(--line)">
         <span><strong>${esc(d.domain)}</strong>
-        ${d.verified ? '<span class="badge premium">Verified ✓</span>' : '<span class="badge free">Pending TXT</span>'}
+        ${d.verified ? '<span class="badge business">Verified ✓</span>' : '<span class="badge free">Pending TXT</span>'}
         ${d.verified ? "" : `<span class="hint" style="display:block">TXT <code>_sniplink.${esc(d.domain)}</code> = <code>sniplink-verify=${esc(d.token)}</code></span>`}
         </span>
         <span class="actions">
@@ -1206,7 +1511,10 @@ async function viewAdmin() {
     document.getElementById("admin-overview").innerHTML = `
       <div class="stats-grid">
         <div class="stat"><div class="num">${o.users}</div><div class="lbl">Users</div></div>
-        <div class="stat"><div class="num">${o.premiumUsers}</div><div class="lbl">Premium users</div></div>
+        <div class="stat"><div class="num">${o.paidUsers ?? o.premiumUsers ?? ((o.proUsers || 0) + (o.businessUsers || 0) + (o.enterpriseUsers || 0))}</div><div class="lbl">Paid users</div></div>
+        ${o.proUsers !== undefined ? `<div class="stat"><div class="num">${o.proUsers}</div><div class="lbl">Pro users</div></div>` : ""}
+        ${o.businessUsers !== undefined ? `<div class="stat"><div class="num">${o.businessUsers}</div><div class="lbl">Business users</div></div>` : ""}
+        ${o.enterpriseUsers !== undefined ? `<div class="stat"><div class="num">${o.enterpriseUsers}</div><div class="lbl">Enterprise users</div></div>` : ""}
         <div class="stat"><div class="num">${o.links}</div><div class="lbl">Links</div></div>
         <div class="stat"><div class="num">${o.totalClicks}</div><div class="lbl">Total clicks</div></div>
         <div class="stat"><div class="num">${o.bannedUsers + o.bannedLinks}</div><div class="lbl">Banned (users+links)</div></div>
@@ -1215,7 +1523,7 @@ async function viewAdmin() {
         <table><thead><tr><th>When</th><th>User</th><th>Plan</th><th>Amount</th><th>Via</th></tr></thead>
         <tbody>${o.payments.map((p) => `<tr>
           <td>${new Date(p.at).toLocaleString()}</td><td>${esc(p.email)}</td>
-          <td>${esc(p.plan)}</td><td>${p.currency === "NGN" ? "₦" : "$"}${Number(p.amount).toLocaleString()}</td>
+          <td>${esc(p.plan)}</td><td>${p.currency && p.currency !== "USD" ? esc(p.currency) + " " : "$"}${Number(p.amount).toLocaleString()}</td>
           <td>${esc(p.provider)}</td></tr>`).join("")}</tbody></table></section>` : ""}`;
   } catch (err) {
     document.getElementById("admin-overview").innerHTML = errorBox(err.message);
@@ -1235,19 +1543,37 @@ async function viewAdmin() {
           ${u.role === "admin" ? '<span class="badge admin">Admin</span>' : ""}
           ${u.banned ? '<span class="badge banned">Banned</span>' : ""}
           <div class="dest">${esc(u.email)}</div></td>
-        <td><span class="badge ${u.plan === "premium" ? "premium" : "free"}">${u.plan}</span>
+        <td>${planBadge(u.plan)}
           ${u.planExpiresAt ? `<div class="dest">until ${new Date(u.planExpiresAt).toLocaleDateString()}</div>` : ""}</td>
         <td>${u.linkCount}</td><td>${u.totalClicks}</td>
         <td>${new Date(u.createdAt).toLocaleDateString()}</td>
         <td><div class="actions">
-          ${u.plan === "premium"
-            ? `<button class="small" data-act="revoke-premium" data-id="${u.id}">Revoke premium</button>`
-            : `<button class="small" data-act="grant-premium" data-id="${u.id}">Grant premium</button>`}
+          <select data-plan-select="${u.id}" aria-label="Plan for ${esc(u.email)}" style="width:auto;padding:7px 9px">
+            ${["free", "pro", "business", "enterprise"].map((t) =>
+              `<option value="${t}" ${normPlan(u.plan) === t ? "selected" : ""}>${PLAN_LABEL[t].replace(/^\S+\s/, "")}</option>`).join("")}
+          </select>
+          <button class="small" data-grant-plan="${u.id}">Grant plan</button>
+          ${normPlan(u.plan) !== "free"
+            ? `<button class="small" data-revoke-plan="${u.id}">Revoke</button>` : ""}
           ${u.role !== "admin" ? (u.banned
             ? `<button class="small" data-act="unban" data-id="${u.id}">Unban</button>`
             : `<button class="small danger" data-act="ban" data-id="${u.id}">Ban user</button>`) : ""}
         </div></td></tr>`).join("")}
       </tbody></table></div>`;
+    const grantPlan = async (id, plan) => {
+      await api(`/api/admin/users/${id}/grant-plan`, { method: "POST", body: { plan } });
+      viewAdmin();
+    };
+    area.querySelectorAll("[data-grant-plan]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const sel = area.querySelector(`[data-plan-select="${b.dataset.grantPlan}"]`);
+        grantPlan(b.dataset.grantPlan, sel.value).catch((err) => alert(err.message));
+      }));
+    area.querySelectorAll("[data-revoke-plan]").forEach((b) =>
+      b.addEventListener("click", () => {
+        if (!confirm("Revoke this user's paid plan and move them to Free?")) return;
+        grantPlan(b.dataset.revokePlan, "free").catch((err) => alert(err.message));
+      }));
     area.querySelectorAll("[data-act]").forEach((b) =>
       b.addEventListener("click", async () => {
         if (b.dataset.act === "ban" && !confirm("Ban this user? Their links stop working and they're logged out.")) return;
@@ -1429,7 +1755,7 @@ function route() {
   }
   document.title = path === "/pricing" ? "Pricing — SnipLink"
     : path === "/features" ? "Features — SnipLink"
-    : "SnipLink — Free URL Shortener with Premium Geo Redirects & Analytics";
+    : "SnipLink — Free URL Shortener with Analytics, QR Codes & Geo Targeting";
   window.scrollTo(0, 0);
   if (path === "/" || path === "") return viewHome();
   if (path === "/features") return viewFeatures();

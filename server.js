@@ -2,7 +2,7 @@
 /**
  * SnipLink — sellable URL shortener SaaS. Zero dependencies, Node 18+.
  *
- * Accounts (register / login / forgot password), Free vs Premium plans,
+ * Accounts (register / login / forgot password), Free/Pro/Business/Enterprise plans,
  * Stripe + Paystack checkout, per-link analytics, geo redirects, QR codes,
  * password-protected links, expiry, click limits, bulk shortening, API keys,
  * and an admin panel (ban users / ban links / grant premium).
@@ -12,10 +12,10 @@
  * the JSON store for Postgres — every read/write goes through load()/persist().
  *
  * Key environment variables (see README for the full list):
- *   ADMIN_EMAIL            this email becomes admin + premium on sign-up
+ *   ADMIN_EMAIL            this email becomes admin (Business plan) on sign-up
  *   STRIPE_SECRET_KEY      enables Stripe checkout (USD)
  *   STRIPE_WEBHOOK_SECRET  verifies Stripe webhooks
- *   PAYSTACK_SECRET_KEY    enables Paystack checkout (NGN)
+ *   PAYSTACK_SECRET_KEY    legacy/dormant (checkout is USD via Stripe)
  *   RESEND_API_KEY         sends password-reset email via Resend
  *   MAIL_FROM              sender address for reset email
  *   BASE_URL               public URL, e.g. https://go.example.com
@@ -37,12 +37,11 @@ const MAX_EVENTS = 1000;
 const SESSION_DAYS = 30;
 
 const PRICES = {
-  monthly: { usd: Number(process.env.PREMIUM_MONTHLY_USD) || 9,
-             ngn: Number(process.env.PREMIUM_MONTHLY_NGN) || 5000, days: 30 },
-  yearly:  { usd: Number(process.env.PREMIUM_YEARLY_USD) || 79,
-             ngn: Number(process.env.PREMIUM_YEARLY_NGN) || 45000, days: 365 },
+  pro: { monthly: { usd: 7, days: 30 }, yearly: { usd: 70, days: 365 } },
+  business: { monthly: { usd: 19, days: 30 }, yearly: { usd: 190, days: 365 } },
 };
 const FREE_LINK_LIMIT = Number(process.env.FREE_LINK_LIMIT) || 25; // per month
+const PRO_LINK_LIMIT = Number(process.env.PRO_LINK_LIMIT) || 500; // per month
 
 const RESERVED = new Set(["index", "404", "links", "app", "styles", "api",
   "admin", "health", "login", "signup", "pricing", "dashboard", "favicon.ico",
@@ -261,23 +260,117 @@ function currentUser(req) {
   return db.users[session.userId] || null;
 }
 
-function isPremium(user) {
-  return !!user && (user.role === "admin" ||
-    (user.plan === "premium" && (!user.planExpiresAt || user.planExpiresAt > now())));
+// ---------- plans: free < pro < business < enterprise ----------
+const PLAN_RANK = { free: 0, pro: 1, business: 2, enterprise: 3 };
+const PLAN_NAMES = { free: "Free", pro: "Pro", business: "Business",
+  enterprise: "Enterprise" };
+function normalizedPlan(user) {
+  if (!user) return "free";
+  const active = !user.planExpiresAt || user.planExpiresAt > now();
+  let plan = String(user.plan || "free").toLowerCase();
+  if (plan === "premium") plan = "business"; // grandfathered legacy Premium
+  if (!(plan in PLAN_RANK)) plan = "free";
+  if (plan !== "free" && !active) plan = "free";
+  if (user.role === "admin" && PLAN_RANK[plan] < PLAN_RANK.business)
+    plan = "business";
+  return plan;
 }
+const planRank = (user) =>
+  PLAN_RANK[typeof user === "string" ? user : normalizedPlan(user)] ?? 0;
+const hasPlan = (user, required) => planRank(user) >= PLAN_RANK[required];
+// Back-compat: "premium" now means any paid plan (Pro or above).
+const isPremium = (user) => planRank(user) >= PLAN_RANK.pro;
+function requirePlan(user, requiredPlan, feature) {
+  if (!hasPlan(user, requiredPlan)) {
+    const name = PLAN_NAMES[requiredPlan] || requiredPlan;
+    const err = new Error(
+      `${feature} is a ${name} feature. Upgrade to ${name} to use it.`);
+    err.status = 402; err.code = "PLAN_REQUIRED";
+    err.requiredPlan = requiredPlan;
+    throw err;
+  }
+}
+const premiumOnly = (user, feature, requiredPlan = "pro") =>
+  requirePlan(user, requiredPlan, feature);
+function parseDateValue(value, field) {
+  if (value === null || value === undefined || value === "") return null;
+  const ms = typeof value === "number" ? value
+    : /^\d+$/.test(String(value).trim()) ? Number(value)
+    : Date.parse(value);
+  if (!Number.isFinite(ms) || ms <= 0)
+    throw new Error(`Invalid ${field} date.`);
+  return ms;
+}
+const csvEscape = (v) => {
+  const s = v === null || v === undefined ? "" : String(v);
+  return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+};
+const toCsv = (rows) =>
+  rows.map((r) => r.map(csvEscape).join(",")).join("\r\n") + "\r\n";
 function publicUser(user) {
   if (!user) return null;
   return { id: user.id, name: user.name, email: user.email, role: user.role,
-    plan: isPremium(user) ? "premium" : "free",
+    plan: normalizedPlan(user),
     planExpiresAt: user.planExpiresAt || null,
     banned: !!user.banned, createdAt: user.createdAt,
     username: user.username || null, bioTitle: user.bioTitle || null,
-    bioText: user.bioText || null, bioLinks: user.bioLinks || [] };
+    bioText: user.bioText || null, bioLinks: user.bioLinks || [],
+    teamOf: user.teamOf || null,
+    workspaceOwnerId: (user.teamOf && user.teamOf.ownerId) || user.id };
 }
 function findUserByEmail(email) {
   const e = String(email || "").trim().toLowerCase();
   return Object.values(db.users).find((u) => u.email === e) || null;
 }
+
+
+// ---------- teams / workspaces ----------
+function workspaceOwner(user) {
+  if (!user || !user.teamOf || !user.teamOf.ownerId ||
+      user.teamOf.ownerId === user.id) return null;
+  return db.users[user.teamOf.ownerId] || null;
+}
+function claimTeamInvites(user) {
+  if (!user) return user;
+  const matches = [];
+  for (const owner of Object.values(db.users)) {
+    if (owner.id === user.id) continue;
+    for (const m of owner.teamMembers || [])
+      if (m.email === user.email) matches.push({ owner, member: m });
+  }
+  if (!matches.length) return user;
+  matches.sort((a, b) => (b.member.invitedAt || 0) - (a.member.invitedAt || 0));
+  const { owner, member } = matches[0];
+  let dirty = false;
+  if (member.status !== "active" || member.userId !== user.id) {
+    member.status = "active"; member.userId = user.id; dirty = true;
+  }
+  if (!user.teamOf || user.teamOf.ownerId !== owner.id ||
+      user.teamOf.role !== member.role) {
+    user.teamOf = { ownerId: owner.id, role: member.role }; dirty = true;
+  }
+  if (dirty) persist();
+  return user;
+}
+function linkAccess(user, link) {
+  const owner = link && link.ownerId ? db.users[link.ownerId] || null : null;
+  const isOwner = !!user && !!link && link.ownerId === user.id;
+  let role = null;
+  if (user && link && user.teamOf && user.teamOf.ownerId === link.ownerId)
+    role = user.teamOf.role || "member";
+  if (!role && user && owner)
+    for (const m of owner.teamMembers || [])
+      if (m.status === "active" &&
+          (m.userId === user.id || m.email === user.email)) role = m.role;
+  const isTeam = !!role && !isOwner;
+  const isAdmin = !!user && user.role === "admin";
+  const canView = isOwner || isTeam || isAdmin;
+  const canManage = isAdmin || isOwner ||
+    (isTeam && !(normalizedPlan(owner) === "enterprise" && role === "member"));
+  return { owner, isOwner, isTeam, role, isAdmin, canView, canManage };
+}
+const gateUserFor = (user, owner) =>
+  planRank(owner) > planRank(user) ? owner : user;
 
 // simple per-IP rate limit buckets: { key: [timestamps] }
 const buckets = new Map();
@@ -465,7 +558,8 @@ function summarise(link, full) {
   const base = { alias: link.alias, url: link.url, title: link.title || null,
     clicks: link.clicks || 0, createdAt: link.createdAt || null,
     lastClickAt: link.lastClickAt || null };
-  if (!full) return { ...base, premiumRequiredFor: "detailed analytics" };
+  if (!full) return { ...base, premiumRequiredFor: "detailed analytics",
+    planRequiredFor: "detailed analytics", requiredPlan: "pro" };
   const countBy = (key) => {
     const counts = {};
     for (const e of events) {
@@ -521,6 +615,9 @@ function publicLink(req, link) {
     abVariantUrl: link.abVariantUrl || null, abWeight: link.abWeight ?? null,
     openInBrowser: !!link.openInBrowser, health: link.health || null,
     clicks: link.clicks || 0, createdAt: link.createdAt,
+    ownerId: link.ownerId || null, createdBy: link.createdBy || null,
+    activateAt: link.activateAt || null,
+    deactivateAt: link.deactivateAt || null,
     expiresAt: link.expiresAt || null, clickLimit: link.clickLimit || null,
     hasPassword: !!link.passwordHash, banned: !!link.banned,
     geoRedirects: link.geoRedirects || [],
@@ -543,22 +640,64 @@ async function sendEmail(to, subject, html) {
   return res.ok;
 }
 
-// ---------- payments ----------
-function activatePremium(user, plan, provider, reference) {
-  const days = PRICES[plan].days;
-  const start = Math.max(now(), user.planExpiresAt || 0);
-  user.plan = "premium";
-  user.planExpiresAt = start + days * 86400000;
-  db.payments.push({ id: id(), userId: user.id, email: user.email, plan,
-    provider, reference, at: now(),
-    amount: provider === "paystack" ? PRICES[plan].ngn : PRICES[plan].usd,
-    currency: provider === "paystack" ? "NGN" : "USD" });
-  persist();
+// ---------- payments (USD via Stripe; Paystack dormant) ----------
+function parseCheckout(body) {
+  let tier = String(body.plan || body.tier || "").toLowerCase();
+  let period = String(body.period || body.billingPeriod ||
+    body.interval || "").toLowerCase();
+  if (tier === "monthly" || tier === "yearly") { period = tier; tier = "pro"; }
+  if (tier === "premium") tier = "business";
+  if (!tier) tier = "pro";
+  if (tier === "enterprise") {
+    const err = new Error(
+      "Enterprise is custom-priced. Contact support@sniplink.xyz.");
+    err.status = 400; throw err;
+  }
+  if (tier !== "pro" && tier !== "business") {
+    const err = new Error("Choose a Pro or Business plan.");
+    err.status = 400; throw err;
+  }
+  period = ["yearly", "annual", "annually", "year"].includes(period)
+    ? "yearly" : "monthly";
+  const provider = String(body.provider || "").toLowerCase();
+  const currency = String(body.currency || "").toLowerCase();
+  if (provider === "paystack" || currency === "ngn") {
+    const err = new Error(
+      "Checkout is in USD via Stripe. Paystack checkout is not enabled.");
+    err.status = 400; throw err;
+  }
+  return { tier, period, provider: "stripe" };
 }
+function normaliseTierPeriod(tier, period) {
+  tier = String(tier || "").toLowerCase();
+  period = String(period || "").toLowerCase();
+  if (tier === "monthly" || tier === "yearly") { period = tier; tier = "pro"; }
+  if (tier === "premium") tier = "business";
+  if (tier !== "pro" && tier !== "business") tier = "pro";
+  period = period === "yearly" ? "yearly" : "monthly";
+  return { tier, period };
+}
+function activatePlan(user, tier, period, provider, reference) {
+  ({ tier, period } = normaliseTierPeriod(tier, period));
+  const price = PRICES[tier][period];
+  const start = Math.max(now(), user.planExpiresAt || 0);
+  user.plan = tier;
+  user.planExpiresAt = start + price.days * 86400000;
+  const payment = { id: id(), userId: user.id, email: user.email,
+    plan: tier, tier, period, provider, reference, at: now(),
+    amount: price.usd, currency: "USD" };
+  db.payments.push(payment);
+  persist();
+  return payment;
+}
+// Legacy alias: activatePremium(user, "monthly"|"yearly", provider, ref)
+const activatePremium = (user, plan, provider, reference) =>
+  activatePlan(user, plan, null, provider, reference);
 
-async function stripeCheckout(req, user, plan) {
+async function stripeCheckout(req, user, tier, period) {
   if (!process.env.STRIPE_SECRET_KEY)
     throw new Error("Stripe is not configured. Set STRIPE_SECRET_KEY.");
+  const price = PRICES[tier][period];
   const form = new URLSearchParams({
     mode: "payment",
     success_url: `${originOf(req)}/checkout-success?provider=stripe&session_id={CHECKOUT_SESSION_ID}`,
@@ -566,10 +705,11 @@ async function stripeCheckout(req, user, plan) {
     customer_email: user.email,
     "line_items[0][quantity]": "1",
     "line_items[0][price_data][currency]": "usd",
-    "line_items[0][price_data][unit_amount]": String(PRICES[plan].usd * 100),
+    "line_items[0][price_data][unit_amount]": String(price.usd * 100),
     "line_items[0][price_data][product_data][name]":
-      `SnipLink Premium (${plan})`,
-    "metadata[userId]": user.id, "metadata[plan]": plan,
+      `SnipLink ${PLAN_NAMES[tier]} (${period})`,
+    "metadata[userId]": user.id, "metadata[plan]": tier,
+    "metadata[tier]": tier, "metadata[period]": period,
   });
   const res = await fetch("https://api.stripe.com/v1/checkout/sessions", {
     method: "POST",
@@ -590,27 +730,15 @@ async function stripeVerify(sessionId) {
   const user = db.users[data.metadata?.userId];
   if (!user) return false;
   if (!db.payments.some((p) => p.reference === data.id))
-    activatePremium(user, data.metadata.plan || "monthly", "stripe", data.id);
+    activatePlan(user, data.metadata?.plan || "pro",
+      data.metadata?.period, "stripe", data.id);
   return true;
 }
-
-async function paystackCheckout(req, user, plan) {
-  if (!process.env.PAYSTACK_SECRET_KEY)
-    throw new Error("Paystack is not configured. Set PAYSTACK_SECRET_KEY.");
-  const reference = `snip_${id()}`;
-  const res = await fetch("https://api.paystack.co/transaction/initialize", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}`,
-      "Content-Type": "application/json" },
-    body: JSON.stringify({ email: user.email,
-      amount: PRICES[plan].ngn * 100, reference,
-      callback_url: `${originOf(req)}/checkout-success?provider=paystack&reference=${reference}`,
-      metadata: { userId: user.id, plan } }),
-  });
-  const data = await res.json();
-  if (!res.ok || !data.data?.authorization_url)
-    throw new Error(data.message || "Paystack checkout failed.");
-  return data.data.authorization_url;
+// Paystack is dormant: no NGN pricing is offered. Verify/webhook below stay
+// so any legacy Paystack payment still activates its tier.
+async function paystackCheckout() {
+  throw new Error(
+    "Checkout is in USD via Stripe. Paystack checkout is not enabled.");
 }
 async function paystackVerify(reference) {
   const res = await fetch(
@@ -621,25 +749,23 @@ async function paystackVerify(reference) {
   const user = db.users[data.data.metadata?.userId];
   if (!user) return false;
   if (!db.payments.some((p) => p.reference === reference))
-    activatePremium(user, data.data.metadata.plan || "monthly", "paystack", reference);
+    activatePlan(user, data.data.metadata?.plan || "pro",
+      data.data.metadata?.period, "paystack", reference);
   return true;
 }
 
 // ---------- link creation with plan gates ----------
-function premiumOnly(user, feature) {
-  if (!isPremium(user)) {
-    const err = new Error(`${feature} is a Premium feature. Upgrade to use it.`);
-    err.status = 402; err.code = "PREMIUM_REQUIRED";
-    throw err;
-  }
-}
+// Pro: custom alias, password/expiry/click limit, title/tags, A/B,
+// open-in-browser. Business: geo/device targeting, custom domains,
+// link scheduling. Team members create under the workspace owner, using
+// the owner's plan, limits and gates.
 async function createLink(user, body) {
   const target = validUrl(body.url);
   await checkDestinationSafety(process.env, target);
-  const premium = isPremium(user);
+  const owner = user ? workspaceOwner(user) || user : null;
   let alias = String(body.alias || "").trim().toLowerCase();
   if (alias) {
-    premiumOnly(user, "Custom aliases");
+    requirePlan(owner, "pro", "Custom aliases");
     if (!/^[a-z0-9][a-z0-9_-]{1,39}$/.test(alias))
       throw new Error("Alias must be 2–40 characters: letters, numbers, hyphens, underscores.");
     if (RESERVED.has(alias)) throw new Error("That alias is reserved.");
@@ -649,51 +775,70 @@ async function createLink(user, body) {
   } else alias = randomAlias();
 
   const geoRedirects = normaliseGeoRedirects(body.geoRedirects ?? body.geo);
-  if (geoRedirects.length) premiumOnly(user, "Geo redirects");
+  if (geoRedirects.length) requirePlan(owner, "business", "Geo redirects");
   for (const g of geoRedirects) await checkDestinationSafety(process.env, g.url);
   const deviceRedirects = normaliseDeviceRedirects(body.deviceRedirects);
-  if (Object.keys(deviceRedirects).length) premiumOnly(user, "Device redirects");
+  if (Object.keys(deviceRedirects).length)
+    requirePlan(owner, "business", "Device redirects");
   for (const u of Object.values(deviceRedirects)) await checkDestinationSafety(process.env, u);
   let abVariantUrl = null, abWeight = null;
   if (body.abVariantUrl) {
-    premiumOnly(user, "A/B link rotation");
+    requirePlan(owner, "pro", "A/B link rotation");
     abVariantUrl = validUrl(body.abVariantUrl);
     await checkDestinationSafety(process.env, abVariantUrl);
     abWeight = Math.min(100, Math.max(0, Number(body.abWeight ?? 50) || 0));
   }
   let customDomain = null;
   if (body.customDomain) {
-    premiumOnly(user, "Custom domains");
+    requirePlan(owner, "business", "Custom domains");
     customDomain = String(body.customDomain).trim().toLowerCase();
     const rec = db.customDomains[customDomain];
-    if (!rec || rec.ownerId !== user.id || !rec.verified)
+    if (!rec || rec.ownerId !== owner.id || !rec.verified)
       throw new Error("That custom domain is not verified on your account yet.");
   }
-  if (body.password) premiumOnly(user, "Password-protected links");
-  if (body.expiresAt) premiumOnly(user, "Link expiry");
-  if (body.clickLimit) premiumOnly(user, "Click limits");
-  if (body.title || (body.tags && body.tags.length)) premiumOnly(user, "Titles and tags");
+  if (body.password) requirePlan(owner, "pro", "Password-protected links");
+  if (body.expiresAt) requirePlan(owner, "pro", "Link expiry");
+  if (body.clickLimit) requirePlan(owner, "pro", "Click limits");
+  if (body.title || (body.tags && body.tags.length))
+    requirePlan(owner, "pro", "Titles and tags");
+  if (body.openInBrowser) requirePlan(owner, "pro", "Open-in-browser links");
+  const activateAt = parseDateValue(body.activateAt, "activateAt");
+  const deactivateAt = parseDateValue(body.deactivateAt, "deactivateAt");
+  if (activateAt || deactivateAt)
+    requirePlan(owner, "business", "Link scheduling");
+  if (activateAt && deactivateAt && deactivateAt <= activateAt)
+    throw new Error("deactivateAt must be after activateAt.");
 
-  if (!premium && user) {
-    const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
-    const mine = Object.values(db.links)
-      .filter((l) => l.ownerId === user.id && l.createdAt >= monthStart.getTime()).length;
-    if (mine >= FREE_LINK_LIMIT) {
-      const err = new Error(
-        `Free plan limit reached (${FREE_LINK_LIMIT} links/month). Upgrade to Premium for unlimited links.`);
-      err.status = 402; err.code = "PREMIUM_REQUIRED"; throw err;
+  if (owner) {
+    const plan = normalizedPlan(owner);
+    const limit = plan === "free" ? FREE_LINK_LIMIT
+      : plan === "pro" ? PRO_LINK_LIMIT : null;
+    if (limit !== null) {
+      const monthStart = new Date();
+      monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
+      const mine = Object.values(db.links).filter((l) =>
+        l.ownerId === owner.id && l.createdAt >= monthStart.getTime()).length;
+      if (mine >= limit) {
+        const next = plan === "free" ? "pro" : "business";
+        const err = new Error(
+          `${PLAN_NAMES[plan]} plan limit reached (${limit} links/month). ` +
+          `Upgrade to ${PLAN_NAMES[next]} for more links.`);
+        err.status = 402; err.code = "PLAN_REQUIRED";
+        err.requiredPlan = next; throw err;
+      }
     }
   }
 
-  const expiresAt = body.expiresAt ? Date.parse(body.expiresAt) : null;
-  if (body.expiresAt && Number.isNaN(expiresAt)) throw new Error("Invalid expiresAt date.");
+  const expiresAt = parseDateValue(body.expiresAt, "expiresAt");
   const link = {
-    alias, url: target, ownerId: user ? user.id : null,
+    alias, url: target, ownerId: owner ? owner.id : null,
+    createdBy: user ? user.id : null,
     title: body.title ? String(body.title).slice(0, 120) : null,
     tags: Array.isArray(body.tags) ? body.tags.slice(0, 10).map(String) : [],
     geoRedirects, deviceRedirects, abVariantUrl, abWeight, customDomain,
-    openInBrowser: !!body.openInBrowser, health: null,
-    clicks: 0, events: [], createdAt: now(),
+    openInBrowser: !!body.openInBrowser,
+    activateAt, deactivateAt,
+    health: null, clicks: 0, events: [], createdAt: now(),
     expiresAt, clickLimit: body.clickLimit ? Number(body.clickLimit) : null,
     passwordHash: body.password ? hashPassword(String(body.password)) : null,
     banned: false,
@@ -702,43 +847,94 @@ async function createLink(user, body) {
   persist();
   return link;
 }
-
-
-async function applyLinkEdit(link, body, user) {
+async function applyLinkEdit(link, body, user, gateUser) {
+  const gate = gateUser || user;
   if (body.url) { link.url = validUrl(body.url); await checkDestinationSafety(process.env, link.url); }
-  if (body.title !== undefined) link.title = body.title ? String(body.title).slice(0, 120) : null;
-  if (body.tags !== undefined) link.tags = Array.isArray(body.tags) ? body.tags.slice(0, 10).map(String) : [];
+  if (body.title !== undefined) {
+    if (body.title) requirePlan(gate, "pro", "Titles and tags");
+    link.title = body.title ? String(body.title).slice(0, 120) : null;
+  }
+  if (body.tags !== undefined) {
+    if (Array.isArray(body.tags) && body.tags.length)
+      requirePlan(gate, "pro", "Titles and tags");
+    link.tags = Array.isArray(body.tags) ? body.tags.slice(0, 10).map(String) : [];
+  }
   if (body.geoRedirects !== undefined) {
-    link.geoRedirects = normaliseGeoRedirects(body.geoRedirects);
+    const rules = normaliseGeoRedirects(body.geoRedirects);
+    if (rules.length) requirePlan(gate, "business", "Geo redirects");
+    link.geoRedirects = rules;
     for (const g of link.geoRedirects) await checkDestinationSafety(process.env, g.url);
   }
   if (body.deviceRedirects !== undefined) {
-    link.deviceRedirects = normaliseDeviceRedirects(body.deviceRedirects);
+    const rules = normaliseDeviceRedirects(body.deviceRedirects);
+    if (Object.keys(rules).length)
+      requirePlan(gate, "business", "Device redirects");
+    link.deviceRedirects = rules;
     for (const u of Object.values(link.deviceRedirects)) await checkDestinationSafety(process.env, u);
   }
   if (body.abVariantUrl !== undefined) {
+    if (body.abVariantUrl) requirePlan(gate, "pro", "A/B link rotation");
     link.abVariantUrl = body.abVariantUrl ? validUrl(body.abVariantUrl) : null;
     if (link.abVariantUrl) await checkDestinationSafety(process.env, link.abVariantUrl);
   }
   if (body.abWeight !== undefined)
     link.abWeight = Math.min(100, Math.max(0, Number(body.abWeight) || 0));
-  if (body.openInBrowser !== undefined) link.openInBrowser = !!body.openInBrowser;
+  if (body.openInBrowser !== undefined) {
+    if (body.openInBrowser) requirePlan(gate, "pro", "Open-in-browser links");
+    link.openInBrowser = !!body.openInBrowser;
+  }
   if (body.customDomain !== undefined) {
     if (!body.customDomain) link.customDomain = null;
     else {
+      requirePlan(gate, "business", "Custom domains");
       const domain = String(body.customDomain).trim().toLowerCase();
       const rec = db.customDomains[domain];
-      if (!rec || !rec.verified || (user && rec.ownerId !== user.id && user.role !== "admin"))
+      if (!rec || !rec.verified ||
+          (rec.ownerId !== link.ownerId && (!user || user.role !== "admin")))
         throw new Error("That custom domain is not verified on your account yet.");
       link.customDomain = domain;
     }
   }
-  if (body.expiresAt !== undefined)
-    link.expiresAt = body.expiresAt ? Date.parse(body.expiresAt) : null;
-  if (body.clickLimit !== undefined)
+  if (body.expiresAt !== undefined) {
+    if (body.expiresAt) requirePlan(gate, "pro", "Link expiry");
+    link.expiresAt = parseDateValue(body.expiresAt, "expiresAt");
+  }
+  if (body.clickLimit !== undefined) {
+    if (body.clickLimit) requirePlan(gate, "pro", "Click limits");
     link.clickLimit = body.clickLimit ? Number(body.clickLimit) : null;
-  if (body.password !== undefined)
+  }
+  if (body.password !== undefined) {
+    if (body.password) requirePlan(gate, "pro", "Password-protected links");
     link.passwordHash = body.password ? hashPassword(String(body.password)) : null;
+  }
+  if (body.activateAt !== undefined) {
+    const value = parseDateValue(body.activateAt, "activateAt");
+    if (value) requirePlan(gate, "business", "Link scheduling");
+    link.activateAt = value;
+  }
+  if (body.deactivateAt !== undefined) {
+    const value = parseDateValue(body.deactivateAt, "deactivateAt");
+    if (value) requirePlan(gate, "business", "Link scheduling");
+    link.deactivateAt = value;
+  }
+  if (link.activateAt && link.deactivateAt &&
+      link.deactivateAt <= link.activateAt)
+    throw new Error("deactivateAt must be after activateAt.");
+}
+function schedulePage(link, scheduled) {
+  const when = scheduled ? link.activateAt : link.deactivateAt;
+  const date = when ? new Date(when).toUTCString() : "";
+  const title = scheduled ? "This link is scheduled" : "This link is no longer active";
+  const body = scheduled
+    ? `This SnipLink will become active on ${escapeHtml(date)}. Please check back then.`
+    : `This SnipLink stopped being active${date ? " on " + escapeHtml(date) : ""}.`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title} — SnipLink</title>
+<style>body{font-family:system-ui,sans-serif;background:#dff2fa;color:#17303f;display:grid;place-items:center;min-height:100vh;margin:0}
+.card{background:#fff;padding:32px;border-radius:18px;max-width:400px;width:90%;box-shadow:0 12px 32px rgba(27,79,114,.12);text-align:center}
+.hint{color:#5b7183;line-height:1.55}</style></head>
+<body><div class="card"><h2>${title}</h2><p class="hint">${body}</p></div></body></html>`;
 }
 function interstitialPage(destination) {
   const dest = escapeHtml(destination);
@@ -792,7 +988,7 @@ async function runScheduledChecks() {
     link.events = (link.events || []).filter((e) => new Date(e.at).getTime() >= cutoff);
     if (link.events.length !== before) pruned++;
     const owner = link.ownerId ? db.users[link.ownerId] : null;
-    if (!owner || !isPremium(owner) || link.banned) continue;
+    if (!owner || !hasPlan(owner, "pro") || link.banned) continue;
     checked++;
     let status = null, ok = false;
     try {
@@ -836,16 +1032,24 @@ const server = http.createServer(async (req, res) => {
     // ----- plans / config -----
     if (pathname === "/api/plans" && method === "GET") {
       return sendJson(res, 200, {
-        free: { name: "Free", price: 0, linkLimitPerMonth: FREE_LINK_LIMIT,
-          features: ["Shorten links", `${FREE_LINK_LIMIT} links/month`,
-            "Basic click count", "Links never expire"] },
-        premium: { name: "Premium", prices: PRICES,
-          features: ["Unlimited links", "Custom aliases", "Geo redirects",
-            "Full analytics: country, city, referrer, UTM, device",
-            "QR codes", "Password-protected links", "Link expiry & click limits",
-            "Bulk shortening", "API access", "Titles, tags & link editing",
-            "Device redirects", "Custom domains", "A/B link rotation",
-            "Link-in-bio page", "Broken-link alerts"] },
+      free: { name: "Free", price: 0, linkLimitPerMonth: FREE_LINK_LIMIT,
+        features: ["25 links/month", "Basic link shortening",
+          "Random aliases", "Basic click stats", "Standard QR codes"] },
+      pro: { name: "Pro", prices: PRICES.pro, linkLimitPerMonth: PRO_LINK_LIMIT,
+        features: ["500 links/month", "Custom aliases", "Full analytics",
+          "QR code customisation", "UTM builder", "CSV exports",
+          "Password-protected links", "Link expiry & click limits",
+          "Titles & tags", "A/B link rotation", "Link-in-bio page",
+          "Open-in-browser links", "Broken-link alerts"] },
+      business: { name: "Business", prices: PRICES.business,
+        linkLimitPerMonth: null,
+        features: ["Unlimited links", "Everything in Pro", "Custom domains",
+          "Bulk shortening", "Team members", "Geo redirects",
+          "Device redirects", "API keys", "Link scheduling"] },
+      enterprise: { name: "Enterprise", custom: true,
+        contact: "support@sniplink.xyz", linkLimitPerMonth: null,
+        features: ["Unlimited links", "Everything in Business",
+          "Custom pricing", "Contact support@sniplink.xyz"] },
         providers: { stripe: !!process.env.STRIPE_SECRET_KEY,
                      paystack: !!process.env.PAYSTACK_SECRET_KEY,
                      google: !!(process.env.GOOGLE_CLIENT_ID &&
@@ -901,11 +1105,12 @@ const server = http.createServer(async (req, res) => {
         user = { id: id(), name: profile.name || email.split("@")[0],
           email, passwordHash: null, googleId: profile.sub,
           role: isAdmin ? "admin" : "user",
-          plan: isAdmin ? "premium" : "free", planExpiresAt: null,
+          plan: isAdmin ? "business" : "free", planExpiresAt: null,
           banned: false, apiKeys: [], createdAt: now() };
         db.users[user.id] = user;
       } else if (!user.googleId) user.googleId = profile.sub;
       if (user.banned) return fail(res, 403, "This account has been banned.");
+      claimTeamInvites(user);
       createSession(req, res, user.id);
       persist();
       res.writeHead(302, { Location:
@@ -985,10 +1190,11 @@ const server = http.createServer(async (req, res) => {
       const user = { id: id(), name: pending.name, email,
         passwordHash: pending.passwordHash, emailVerified: true,
         role: isAdmin ? "admin" : "user",
-        plan: isAdmin ? "premium" : "free", planExpiresAt: null,
+        plan: isAdmin ? "business" : "free", planExpiresAt: null,
         banned: false, apiKeys: [], createdAt: now() };
       db.users[user.id] = user;
       delete db.pendingSignups[email];
+      claimTeamInvites(user);
       createSession(req, res, user.id);
       persist();
       return sendJson(res, 201, { user: publicUser(user) });
@@ -1001,6 +1207,7 @@ const server = http.createServer(async (req, res) => {
       if (!user || !verifyPassword(String(body.password || ""), user.passwordHash))
         return fail(res, 401, "Wrong email or password.");
       if (user.banned) return fail(res, 403, "This account has been banned.");
+      claimTeamInvites(user);
       createSession(req, res, user.id);
       persist();
       return sendJson(res, 200, { user: publicUser(user) });
@@ -1016,6 +1223,7 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === "/api/me" && method === "GET") {
       const user = currentUser(req);
+      if (user) claimTeamInvites(user);
       return sendJson(res, 200, { user: publicUser(user) });
     }
 
@@ -1079,7 +1287,7 @@ const server = http.createServer(async (req, res) => {
     if (bioMatch && method === "GET") {
       const username = bioMatch[1].toLowerCase();
       const owner = Object.values(db.users).find((u) => u.username === username && !u.banned);
-      if (!owner || !isPremium(owner)) {
+      if (!owner || !hasPlan(owner, "pro")) {
         res.writeHead(404, { "Content-Type": MIME[".html"] });
         return res.end(fs.readFileSync(path.join(ROOT, "404.html")));
       }
@@ -1119,28 +1327,156 @@ const server = http.createServer(async (req, res) => {
       if (!requireUser()) return;
       if (rateLimited("bulk:" + user.id, 20, 3600000))
         return fail(res, 429, "Too many bulk requests. Try again later.");
-      premiumOnly(user, "Bulk shortening");
+      requirePlan(workspaceOwner(user) || user, "business", "Bulk shortening");
       const body = await readBody(req);
       const urls = Array.isArray(body.urls) ? body.urls.slice(0, 100) : [];
       if (!urls.length) return fail(res, 400, "Send a list of URLs.");
       const created = [], errors = [];
       for (const u of urls) {
-        try { created.push(publicLink(req, await createLink(user, { url: u }))); }
-        catch (e) { errors.push({ url: u, error: e.message }); }
+        try {
+          created.push(publicLink(req, await createLink(user,
+            typeof u === "string" ? { url: u } : u)));
+        } catch (e) {
+          errors.push({ url: typeof u === "string" ? u : u && u.url,
+            error: e.message });
+        }
       }
       return sendJson(res, 201, { links: created, errors });
     }
     if (pathname === "/api/my/links" && method === "GET") {
       if (!requireUser()) return;
+      const wsOwner = workspaceOwner(user);
+      const ownerIds = new Set([user.id, wsOwner && wsOwner.id].filter(Boolean));
       const mine = Object.values(db.links)
-        .filter((l) => l.ownerId === user.id)
+        .filter((l) => ownerIds.has(l.ownerId))
         .sort((a, b) => b.createdAt - a.createdAt)
-        .map((l) => publicLink(req, l));
-      return sendJson(res, 200, { links: mine, plan: publicUser(user).plan });
+        .map((l) => ({ ...publicLink(req, l),
+          shared: l.ownerId !== user.id, ownerId: l.ownerId }));
+      return sendJson(res, 200, { links: mine, plan: publicUser(user).plan,
+        workspaceOwnerId: wsOwner ? wsOwner.id : user.id,
+        workspacePlan: wsOwner ? normalizedPlan(wsOwner) : null });
     }
 
+    // ----- UTM builder (Pro) -----
+    if (pathname === "/api/utm/build" && method === "POST") {
+      if (!requireUser()) return;
+      requirePlan(user, "pro", "UTM builder");
+      const body = await readBody(req);
+      const target = validUrl(body.url);
+      await checkDestinationSafety(process.env, target);
+      const tagged = new URL(target);
+      const utm = {};
+      for (const key of ["source", "medium", "campaign", "term", "content"]) {
+        const value = String(body[key] || "").trim().slice(0, 200);
+        if (value) { tagged.searchParams.set("utm_" + key, value); utm[key] = value; }
+      }
+      return sendJson(res, 200, { url: tagged.href, utm });
+    }
 
-    // ----- custom domains (Premium) -----
+    // ----- CSV exports (Pro, own account; rows include team links) -----
+    if (pathname === "/api/export/links.csv" && method === "GET") {
+      if (!requireUser()) return;
+      requirePlan(user, "pro", "CSV exports");
+      const wsOwner = workspaceOwner(user);
+      const ownerIds = new Set([user.id, wsOwner && wsOwner.id].filter(Boolean));
+      const rows = [["alias", "shortUrl", "destination", "title", "clicks",
+        "createdAt"]];
+      for (const l of Object.values(db.links)
+          .filter((x) => ownerIds.has(x.ownerId))
+          .sort((a, b) => b.createdAt - a.createdAt)) {
+        const pub = publicLink(req, l);
+        rows.push([l.alias, pub.shortUrl, l.url, l.title || "", l.clicks || 0,
+          l.createdAt ? new Date(l.createdAt).toISOString() : ""]);
+      }
+      res.writeHead(200, { "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="sniplink-links.csv"' });
+      return res.end(toCsv(rows));
+    }
+    const linkCsv = pathname.match(
+      /^\/api\/(?:links|my\/links)\/([a-z0-9_-]+)\/export\.csv$/i);
+    if (linkCsv && method === "GET") {
+      if (!requireUser()) return;
+      requirePlan(user, "pro", "CSV exports");
+      const link = db.links[linkCsv[1].toLowerCase()];
+      if (!link || !linkAccess(user, link).canView)
+        return fail(res, 404, "Link not found.");
+      const rows = [["timestamp", "country", "region", "city", "referrer",
+        "device", "browser", "os", "utmSource", "utmMedium", "utmCampaign",
+        "continent", "matchedRule", "variant", "destination"]];
+      for (const e of link.events || [])
+        rows.push([e.at || "", e.country || "", e.region || "", e.city || "",
+          e.referrer || "", e.device || "", e.browser || "", e.os || "",
+          e.utmSource || "", e.utmMedium || "", e.utmCampaign || "",
+          e.continent || "", e.matchedRule || "", e.variant || "",
+          e.destination || ""]);
+      res.writeHead(200, { "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition":
+          `attachment; filename="sniplink-${link.alias}-clicks.csv"` });
+      return res.end(toCsv(rows));
+    }
+
+    // ----- team members (Business owner invites) -----
+    if (pathname === "/api/team/invite" && method === "POST") {
+      if (!requireUser()) return;
+      requirePlan(user, "business", "Team access");
+      const body = await readBody(req);
+      const email = String(body.email || "").trim().toLowerCase();
+      if (!validEmail(email)) return fail(res, 400, "Enter a valid email address.");
+      if (email === user.email)
+        return fail(res, 400, "You can't invite yourself.");
+      const role = body.role === "admin" ? "admin" : "member";
+      user.teamMembers = user.teamMembers || [];
+      let member = user.teamMembers.find((m) => m.email === email);
+      const invitee = findUserByEmail(email);
+      if (!member) {
+        member = { email, role, status: "invited", userId: null,
+          invitedAt: now() };
+        user.teamMembers.push(member);
+      }
+      member.role = role;
+      member.invitedAt = member.invitedAt || now();
+      if (invitee) {
+        member.status = "active"; member.userId = invitee.id;
+        invitee.teamOf = { ownerId: user.id, role };
+      } else {
+        member.status = "invited"; member.userId = null;
+      }
+      persist();
+      return sendJson(res, 201, { member: { ...member },
+        members: user.teamMembers, teamMembers: user.teamMembers });
+    }
+    if (pathname === "/api/team" && method === "GET") {
+      if (!requireUser()) return;
+      claimTeamInvites(user);
+      const wsOwner = workspaceOwner(user);
+      const owner = wsOwner || user;
+      const members = owner.teamMembers || [];
+      const mine = members.find((m) => m.email === user.email);
+      const myRole = owner.id === user.id ? "owner"
+        : (user.teamOf && user.teamOf.role) || (mine && mine.role) || null;
+      return sendJson(res, 200, { owner: publicUser(owner), members,
+        teamMembers: members, myRole, workspaceOwnerId: owner.id,
+        isOwner: owner.id === user.id });
+    }
+    const teamDelete = pathname.match(/^\/api\/team\/members\/(.+)$/);
+    if (teamDelete && method === "DELETE") {
+      if (!requireUser()) return;
+      let email = teamDelete[1];
+      try { email = decodeURIComponent(email); } catch { /* keep raw */ }
+      email = email.trim().toLowerCase();
+      user.teamMembers = user.teamMembers || [];
+      const idx = user.teamMembers.findIndex((m) => m.email === email);
+      if (idx < 0) return fail(res, 404, "Team member not found.");
+      user.teamMembers.splice(idx, 1);
+      const member = findUserByEmail(email);
+      if (member && member.teamOf && member.teamOf.ownerId === user.id)
+        member.teamOf = null;
+      persist();
+      return sendJson(res, 200, { ok: true, deleted: email,
+        members: user.teamMembers, teamMembers: user.teamMembers });
+    }
+
+    // ----- custom domains (Business, own account) -----
     if (pathname === "/api/domains" && method === "GET") {
       if (!requireUser()) return;
       return sendJson(res, 200, { domains: Object.values(db.customDomains)
@@ -1148,7 +1484,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === "/api/domains" && method === "POST") {
       if (!requireUser()) return;
-      premiumOnly(user, "Custom domains");
+      requirePlan(user, "business", "Custom domains");
       if (rateLimited("domains:" + user.id, 20, 3600000))
         return fail(res, 429, "Too many domain requests. Try again later.");
       const body = await readBody(req);
@@ -1186,7 +1522,7 @@ const server = http.createServer(async (req, res) => {
         message: rec.verified ? "Domain verified ✓"
           : "TXT record not found yet. DNS can take a while to propagate — try again shortly." });
     }
-    // ----- link-in-bio settings (Premium) -----
+    // ----- link-in-bio settings (Pro, own account) -----
     if (pathname === "/api/bio" && method === "GET") {
       if (!requireUser()) return;
       return sendJson(res, 200, { username: user.username || null,
@@ -1196,7 +1532,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === "/api/bio" && method === "POST") {
       if (!requireUser()) return;
-      premiumOnly(user, "Link-in-bio page");
+      requirePlan(user, "pro", "Link-in-bio page");
       const body = await readBody(req);
       const username = String(body.username || "").trim().toLowerCase();
       if (!/^[a-z0-9][a-z0-9_-]{2,29}$/.test(username) || RESERVED.has(username))
@@ -1218,37 +1554,88 @@ const server = http.createServer(async (req, res) => {
     if (myLink) {
       if (!requireUser()) return;
       const link = db.links[myLink[1].toLowerCase()];
-      if (!link || (link.ownerId !== user.id && user.role !== "admin"))
-        return fail(res, 404, "Link not found.");
-      if (myLink[2] && method === "GET")
-        return sendJson(res, 200, summarise(link, isPremium(user)));
+      const access = link ? linkAccess(user, link) : null;
+      if (!link || !access.canView) return fail(res, 404, "Link not found.");
+      if (myLink[2] && method === "GET") {
+        const full = planRank(gateUserFor(user, access.owner)) >= PLAN_RANK.pro;
+        return sendJson(res, 200, summarise(link, full));
+      }
       if (method === "DELETE") {
+        if (!access.canManage)
+          return fail(res, 403, "Team members can view but not delete this link.");
         delete db.links[link.alias]; persist();
         return sendJson(res, 200, { deleted: link.alias });
       }
       if (method === "PATCH") {
-        premiumOnly(user, "Link editing");
+        if (!access.canManage)
+          return fail(res, 403, "Team members can view but not edit this link.");
+        const gate = gateUserFor(user, access.owner);
+        requirePlan(gate, "pro", "Link editing");
         const body = await readBody(req);
-        await applyLinkEdit(link, body, user);
+        await applyLinkEdit(link, body, user, gate);
         persist();
         return sendJson(res, 200, { link: publicLink(req, link) });
       }
     }
 
-    // ----- QR codes (premium) -----
+    // ----- QR codes (standard free; customisation Pro owner) -----
     const qrMatch = pathname.match(/^\/api\/qr\/([a-z0-9_-]+)$/i);
     if (qrMatch && method === "GET") {
-      if (!requireUser()) return;
-      premiumOnly(user, "QR codes");
+      if (user && user.banned)
+        return fail(res, 403, "This account has been banned.");
       const link = db.links[qrMatch[1].toLowerCase()];
+      const q0 = url.searchParams;
+      const wantsCustom = ["color", "bgcolor", "size", "margin"]
+        .some((k) => q0.has(k));
+      if (wantsCustom) {
+        if (!user) requirePlan(null, "pro", "QR code customisation");
+        if (!link) return fail(res, 404, "Link not found.");
+        const access = linkAccess(user, link);
+        if (!access.canView && !access.isAdmin)
+          requirePlan(null, "pro", "QR code customisation");
+        requirePlan(gateUserFor(user, access.owner), "pro",
+          "QR code customisation");
+      }
       if (!link) return fail(res, 404, "Link not found.");
-      const target = `https://api.qrserver.com/v1/create-qr-code/?size=320x320&data=` +
-        encodeURIComponent(`${originOf(req)}/${link.alias}`);
-      res.writeHead(302, { Location: target });
+    const q = url.searchParams;
+    const custom = ["color", "bgcolor", "size", "margin"]
+      .some((k) => q.has(k));
+    const hex = (v) => {
+      const s = String(v || "").replace(/^#/, "");
+      return /^[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(s) ? s : null;
+    };
+    let size = "320x320";
+    if (q.has("size")) {
+      const raw = String(q.get("size"));
+      const m = raw.match(/^(\d{2,4})(?:x(\d{2,4}))?$/);
+      if (!m) return fail(res, 400, "Invalid QR size.");
+      const w = Math.min(1024, Math.max(64, Number(m[1])));
+      const h = Math.min(1024, Math.max(64, Number(m[2] || m[1])));
+      size = `${w}x${h}`;
+    }
+    const params = new URLSearchParams({ size, data: publicLink(req, link).shortUrl });
+    if (q.has("color")) {
+      const c = hex(q.get("color"));
+      if (!c) return fail(res, 400, "color must be a hex value like 1b4f72.");
+      params.set("color", c);
+    }
+    if (q.has("bgcolor")) {
+      const c = hex(q.get("bgcolor"));
+      if (!c) return fail(res, 400, "bgcolor must be a hex value like ffffff.");
+      params.set("bgcolor", c);
+    }
+    if (q.has("margin")) {
+      const margin = Number(q.get("margin"));
+      if (!Number.isInteger(margin) || margin < 0 || margin > 50)
+        return fail(res, 400, "margin must be a whole number from 0 to 50.");
+      params.set("margin", String(margin));
+    }
+      res.writeHead(302, { Location:
+        "https://api.qrserver.com/v1/create-qr-code/?" + params.toString() });
       return res.end();
     }
 
-    // ----- API keys (premium) -----
+    // ----- API keys (Business) -----
     if (pathname === "/api/api-keys" && method === "GET") {
       if (!requireUser()) return;
       return sendJson(res, 200, { keys: (user.apiKeys || [])
@@ -1256,7 +1643,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname === "/api/api-keys" && method === "POST") {
       if (!requireUser()) return;
-      premiumOnly(user, "API access");
+      requirePlan(user, "business", "API access");
       const body = await readBody(req);
       const key = "snip_" + crypto.randomBytes(24).toString("hex");
       user.apiKeys = user.apiKeys || [];
@@ -1273,15 +1660,12 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
 
-    // ----- checkout -----
+    // ----- checkout (USD via Stripe) -----
     if (pathname === "/api/checkout" && method === "POST") {
       if (!requireUser()) return;
-      const body = await readBody(req);
-      const plan = body.plan === "yearly" ? "yearly" : "monthly";
-      const checkoutUrl = body.provider === "paystack"
-        ? await paystackCheckout(req, user, plan)
-        : await stripeCheckout(req, user, plan);
-      return sendJson(res, 200, { checkoutUrl });
+      const { tier, period } = parseCheckout(await readBody(req));
+      const checkoutUrl = await stripeCheckout(req, user, tier, period);
+      return sendJson(res, 200, { checkoutUrl, plan: tier, tier, period });
     }
     if (pathname === "/api/checkout/verify" && method === "GET") {
       if (!requireUser()) return;
@@ -1307,7 +1691,8 @@ const server = http.createServer(async (req, res) => {
         const s = event.data.object;
         const buyer = db.users[s.metadata?.userId];
         if (buyer && !db.payments.some((p) => p.reference === s.id))
-          activatePremium(buyer, s.metadata.plan || "monthly", "stripe", s.id);
+          activatePlan(buyer, s.metadata?.plan || "pro",
+            s.metadata?.period, "stripe", s.id);
       }
       return sendJson(res, 200, { received: true });
     }
@@ -1324,7 +1709,8 @@ const server = http.createServer(async (req, res) => {
         const d = event.data;
         const buyer = db.users[d.metadata?.userId];
         if (buyer && !db.payments.some((p) => p.reference === d.reference))
-          activatePremium(buyer, d.metadata.plan || "monthly", "paystack", d.reference);
+          activatePlan(buyer, d.metadata?.plan || "pro",
+            d.metadata?.period, "paystack", d.reference);
       }
       return sendJson(res, 200, { received: true });
     }
@@ -1337,7 +1723,11 @@ const server = http.createServer(async (req, res) => {
         const links = Object.values(db.links);
         return sendJson(res, 200, {
           users: users.length,
-          premiumUsers: users.filter(isPremium).length,
+          planCounts: users.reduce((c, u) => {
+          c[normalizedPlan(u)]++; return c;
+        }, { free: 0, pro: 0, business: 0, enterprise: 0 }),
+        premiumUsers: users.filter((u) => planRank(u) >= PLAN_RANK.pro).length,
+        paidUsers: users.filter((u) => planRank(u) >= PLAN_RANK.pro).length,
           bannedUsers: users.filter((u) => u.banned).length,
           links: links.length,
           bannedLinks: links.filter((l) => l.banned).length,
@@ -1366,7 +1756,7 @@ const server = http.createServer(async (req, res) => {
             ownerEmail: l.ownerId && db.users[l.ownerId]
               ? db.users[l.ownerId].email : "guest" })) });
       }
-      const adminUser = pathname.match(/^\/api\/admin\/users\/([\w-]+)\/(ban|unban|grant-premium|revoke-premium)$/);
+      const adminUser = pathname.match(/^\/api\/admin\/users\/([\w-]+)\/(ban|unban|grant-premium|revoke-premium|grant-plan)$/);
       if (adminUser && method === "POST") {
         const target = db.users[adminUser[1]];
         if (!target) return fail(res, 404, "User not found.");
@@ -1378,9 +1768,18 @@ const server = http.createServer(async (req, res) => {
             if (s.userId === target.id) delete db.sessions[k];
         }
         if (adminUser[2] === "unban") target.banned = false;
+        if (adminUser[2] === "grant-plan") {
+          const body = await readBody(req);
+          const plan = String(body.plan || body.tier || "").toLowerCase();
+          if (!(plan in PLAN_RANK))
+            return fail(res, 400,
+              "Plan must be free, pro, business or enterprise.");
+          target.plan = plan;
+          target.planExpiresAt = null;
+        }
         if (adminUser[2] === "grant-premium") {
-          target.plan = "premium";
-          target.planExpiresAt = Math.max(now(), target.planExpiresAt || 0) + 30 * 86400000;
+          target.plan = "business";
+          target.planExpiresAt = null;
         }
         if (adminUser[2] === "revoke-premium") {
           target.plan = "free"; target.planExpiresAt = null;
@@ -1453,9 +1852,10 @@ const server = http.createServer(async (req, res) => {
     if (legacyStats && method === "GET") {
       if (!requireUser()) return;
       const link = db.links[legacyStats[1].toLowerCase()];
-      if (!link || (link.ownerId !== user.id && user.role !== "admin"))
-        return fail(res, 404, "Link not found.");
-      return sendJson(res, 200, summarise(link, isPremium(user)));
+      const access = link ? linkAccess(user, link) : null;
+      if (!link || !access.canView) return fail(res, 404, "Link not found.");
+      return sendJson(res, 200, summarise(link,
+        planRank(gateUserFor(user, access.owner)) >= PLAN_RANK.pro));
     }
 
     // ----- blog (blog.sniplink.xyz and /blog) -----
@@ -1512,6 +1912,16 @@ const server = http.createServer(async (req, res) => {
       const owner = link.ownerId ? db.users[link.ownerId] : null;
       if (link.banned || (owner && owner.banned))
         return sendJson(res, 403, { error: "This link has been disabled." });
+      if (link.activateAt && now() < link.activateAt) {
+        res.writeHead(200, { "Content-Type": MIME[".html"],
+          "Cache-Control": "no-store" });
+        return res.end(schedulePage(link, true));
+      }
+      if (link.deactivateAt && now() > link.deactivateAt) {
+        res.writeHead(410, { "Content-Type": MIME[".html"],
+          "Cache-Control": "no-store" });
+        return res.end(schedulePage(link, false));
+      }
       if (link.expiresAt && now() > link.expiresAt)
         return sendJson(res, 410, { error: "This link has expired." });
       if (link.clickLimit && (link.clicks || 0) >= link.clickLimit)
@@ -1547,6 +1957,10 @@ const server = http.createServer(async (req, res) => {
     if (unlock && method === "POST") {
       const target = db.links[unlock[1].toLowerCase()];
       if (!target || !target.passwordHash) return fail(res, 404, "Link not found.");
+      if (target.activateAt && now() < target.activateAt)
+        return fail(res, 403, "This link is scheduled and not active yet.");
+      if (target.deactivateAt && now() > target.deactivateAt)
+        return fail(res, 410, "This link is no longer active.");
       const body = await readBody(req);
       if (!verifyPassword(String(body.password || ""), target.passwordHash))
         return fail(res, 401, "Wrong password.");
@@ -1560,8 +1974,10 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404, { "Content-Type": MIME[".html"] });
     return res.end(fs.readFileSync(path.join(ROOT, "404.html")));
   } catch (err) {
-    return fail(res, err.status || 400,
-      err.code === "PREMIUM_REQUIRED" ? err.message : (err.message || "Bad request"));
+    return sendJson(res, err.status || 400,
+      { error: err.message || "Bad request",
+        ...(err.code ? { code: err.code } : {}),
+        ...(err.requiredPlan ? { requiredPlan: err.requiredPlan } : {}) });
   }
 });
 

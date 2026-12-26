@@ -1,8 +1,9 @@
 # 🔗 SnipLink — URL Shortener SaaS
 
 A complete, sellable URL shortener in the style of TinyURL: landing page,
-accounts, Free vs Premium plans, card/Naira payments, per-link analytics,
-geo redirects, and an admin panel where the owner oversees every user and link.
+accounts, Free / Pro / Business / Enterprise plans, card payments, per-link
+analytics, geo redirects, and an admin panel where the owner oversees every
+user and link.
 
 Zero dependencies. Node 18+. One command to run: `npm start`.
 
@@ -12,29 +13,28 @@ Zero dependencies. Node 18+. One command to run: `npm start`.
 - Shorten links instantly from the landing page (guest mode)
 - Clean short links with fast redirects
 
-**Free plan** ($0)
-- Account with your own link dashboard
-- 25 links/month, basic click counts, links never expire
+| Plan | Price (USD) | Links/month | Highlights |
+|---|---|---|---|
+| **Free** | $0 | 25 | Basic shortening, basic click counts, standard QR codes, links never expire |
+| **Pro** | $7/month · $70/year | 500 | Custom aliases, advanced analytics, QR customisation, UTM builder, CSV exports, password/expiry/click limits, A/B rotation, link-in-bio, broken-link alerts |
+| **Business** | $19/month · $190/year | Unlimited | Everything in Pro, plus custom domains, bulk shortening, team accounts, advanced targeting (geo + device redirects), API access, link scheduling |
+| **Enterprise** | Custom (support@sniplink.xyz) | Higher limits | Dedicated support, advanced security, custom integrations, team permissions |
 
-**Premium plan** ($9/month · $79/year · ₦5,000/month · ₦45,000/year — all configurable)
-- Unlimited links + custom aliases
-- 🌍 Geo redirects — different destination per country / region / city / continent
-- 📊 Full analytics — country, city, referrer, UTM, device, browser, daily trends, unique visitors
-- 📱 QR codes · 🔒 password-protected links · expiry dates · click limits
-- ⚡ Bulk shortening (100 at once) · 🔑 API access with API keys
-- Titles, tags and link editing
+Existing Premium subscribers are grandfathered onto Business for the
+remainder of their paid period.
 
 **Accounts**
 - Sign up, log in, log out, forgot-password with emailed reset link
 - Passwords hashed with scrypt, sessions in httpOnly cookies
 
 **Payments**
-- Stripe Checkout (USD, worldwide cards) and Paystack (NGN) built in
-- Webhooks + return-URL verification both activate Premium automatically
+- Stripe Checkout (USD, worldwide cards) and Paystack built in
+- Webhooks + return-URL verification both activate Pro/Business automatically
+  (Enterprise is custom-priced and set up via support@sniplink.xyz)
 
 **Admin panel** (owner only)
-- Overview: users, premium users, links, clicks, revenue, recent payments
-- Every user: plan, link count, clicks — grant/revoke Premium, ban/unban
+- Overview: users, paid (Pro/Business/Enterprise) users, links, clicks, revenue, recent payments
+- Every user: plan, link count, clicks — grant/revoke Pro/Business, ban/unban
 - Every link: owner, destination, clicks — ban/unban/delete
 
 ## Quick start
@@ -45,7 +45,7 @@ npm test           # full smoke test suite
 ```
 
 1. Set `ADMIN_EMAIL=you@example.com` before first run.
-2. Sign up with that email — you become admin + Premium automatically.
+2. Sign up with that email — you become admin + Business automatically.
 3. Open **Admin** in the top nav to oversee users and links.
 
 ## Deploy it (sellable setup)
@@ -65,25 +65,25 @@ A `Dockerfile` is included for any other host (Railway, Fly.io, a VPS…).
 
 | Variable | Purpose |
 |---|---|
-| `ADMIN_EMAIL` | This email becomes admin + Premium on sign-up |
+| `ADMIN_EMAIL` | This email becomes admin + Business on sign-up |
 | `BASE_URL` | Public URL, e.g. `https://go.example.com` (used in emails/checkout) |
 | `STRIPE_SECRET_KEY` | Enables Stripe checkout (USD) |
 | `STRIPE_WEBHOOK_SECRET` | Verifies Stripe webhooks → point Stripe at `POST /api/webhooks/stripe` |
-| `PAYSTACK_SECRET_KEY` | Enables Paystack checkout (NGN); webhook → `POST /api/webhooks/paystack` |
+| `PAYSTACK_SECRET_KEY` | Enables Paystack checkout; webhook → `POST /api/webhooks/paystack` |
 | `RESEND_API_KEY` + `MAIL_FROM` | Sends password-reset emails via Resend |
 | `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` | Enables "Continue with Google" sign-in |
 | `GEO_LOOKUP=1` | IP-geolocation fallback when no CDN geo headers |
-| `PREMIUM_MONTHLY_USD` / `PREMIUM_YEARLY_USD` | Stripe prices (default 9 / 79) |
-| `PREMIUM_MONTHLY_NGN` / `PREMIUM_YEARLY_NGN` | Paystack prices (default 5000 / 45000) |
 | `FREE_LINK_LIMIT` | Free links per month (default 25) |
+| `PRO_LINK_LIMIT` | Pro links per month (default 500; Business is unlimited) |
 | `ALLOW_DEV_RESET_LINK=1` | Local dev only: return reset link in API response |
 
 **Getting paid:** create a [Stripe](https://stripe.com) and/or
 [Paystack](https://paystack.com) account, copy the secret keys into the env
 vars, and add the webhook URLs above in each dashboard. Until keys are set,
 the pricing page still shows, and checkout returns a clear "not configured"
-message. You can also grant Premium manually from the admin panel (e.g. for
-bank-transfer customers).
+message. You can also grant Pro or Business manually from the admin panel
+(e.g. for bank-transfer customers). Enterprise is custom-priced — arrange it
+via support@sniplink.xyz and grant it manually.
 
 **Google sign-in:** in [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
 create an OAuth client ID (Web application), add authorised redirect URI
@@ -99,7 +99,8 @@ existing users keep their links.
 curl -X POST localhost:3000/api/auth/register -H 'Content-Type: application/json' \
   -d '{"name":"Ada","email":"ada@example.com","password":"password123"}'
 
-# Create a link (Premium: custom alias + geo redirects)
+# Create a link (Business API key: custom alias + geo redirects;
+# custom aliases alone are Pro, geo/device targeting and API access are Business)
 curl -X POST localhost:3000/api/links -H 'Content-Type: application/json' \
   -H 'x-api-key: snip_…' \
   -d '{"url":"https://example.com/global","alias":"promo",
@@ -112,6 +113,22 @@ curl localhost:3000/api/my/links/promo/stats -H 'x-api-key: snip_…'
 ```
 
 Geo rules: most specific match wins — city → region → country → continent → default.
+
+### Plan-gated features and endpoints
+
+- **Team accounts (Business; team permissions on Enterprise):** the account
+  owner invites members to work with the team's links from the dashboard/API;
+  Enterprise adds finer-grained team permissions.
+- **Link scheduling (Business):** set activation/deactivation times on link
+  create/edit so a link starts or stops redirecting at a scheduled time.
+- **UTM builder (Pro):** build `utm_source` / `utm_medium` / `utm_campaign`
+  tags onto a destination from the dashboard/API; UTM values are parsed into
+  advanced analytics.
+- **CSV exports (Pro):** export links and click analytics as CSV from the
+  dashboard/API.
+- **QR codes (standard on Free, customisation on Pro):** `GET /api/qr/<alias>`
+  returns a standard QR code on Free; Pro adds QR customisation options
+  (e.g. colours/size) on the same endpoint.
 
 ## Project structure
 
@@ -154,7 +171,7 @@ MIT.
   `/terms`, `/refund`, `/report-abuse` (form posts to `POST /api/report-abuse`,
   stored in D1 `abuse_reports`; admin: `GET /api/admin/abuse-reports`).
   Public support contact is support@sniplink.xyz (mailbox/forwarding must exist).
-- **Custom domains (Premium):** `POST /api/domains` returns a TXT ownership record
+- **Custom domains (Business):** `POST /api/domains` returns a TXT ownership record
   (`_sniplink.<domain>` = `sniplink-verify=<token>`); `POST /api/domains/<domain>/verify`
   checks it via DNS-over-HTTPS. Verified domains can be attached to links
   (`customDomain` on create/edit) and the Worker only resolves a link on a custom
@@ -162,15 +179,15 @@ MIT.
   sniplink.xyz **and** be activated as a Cloudflare custom hostname for the Worker
   before traffic reaches it — DNS verification alone does not route traffic.
   Aliases remain globally unique across domains.
-- **Device redirects (Premium):** `deviceRedirects: {android, ios, desktop}` on
+- **Device redirects (Business, advanced targeting with geo redirects):** `deviceRedirects: {android, ios, desktop}` on
   create/edit; device match wins over geo, then A/B, then default.
   `openInBrowser: true` (any plan) shows an "open in Chrome/Safari" interstitial
   for in-app browsers (Facebook/Instagram/TikTok/etc.).
-- **A/B rotation (Premium):** `abVariantUrl` + `abWeight` (% to variant B);
+- **A/B rotation (Pro):** `abVariantUrl` + `abWeight` (% to variant B);
   variant is recorded in click events and shown as `byVariant` in stats.
-- **Link-in-bio (Premium):** claim a username via `POST /api/bio`; public page at
+- **Link-in-bio (Pro):** claim a username via `POST /api/bio`; public page at
   `/bio/<username>` listing chosen links.
 - **Broken-link alerts + retention:** Worker cron trigger (`17 3 * * *` UTC in
   wrangler.toml) runs daily: prunes click events older than 12 months, HEAD/GET
-  checks Premium destinations, records `health` on the link and emails the owner
+  checks Pro/Business destinations, records `health` on the link and emails the owner
   once when a link newly breaks. Node mirror runs the same check daily via interval.

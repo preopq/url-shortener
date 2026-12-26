@@ -47,7 +47,15 @@ async function registerVerified(base, name, email, password) {
     assert.equal(home.status, 200);
     assert.match(home.text, /SnipLink/);
     const plans = await call(base, "GET", "/api/plans");
-    assert.equal(plans.json.premium.prices.monthly.usd, 9);
+    assert.equal(plans.json.free.price, 0);
+    assert.equal(plans.json.free.linkLimitPerMonth, 25);
+    assert.equal(plans.json.pro.prices.monthly.usd, 7);
+    assert.equal(plans.json.pro.prices.yearly.usd, 70);
+    assert.equal(plans.json.pro.linkLimitPerMonth, 500);
+    assert.equal(plans.json.business.prices.monthly.usd, 19);
+    assert.equal(plans.json.business.prices.yearly.usd, 190);
+    assert.equal(plans.json.enterprise.custom, true);
+    assert.ok(!JSON.stringify(plans.json).toLowerCase().includes("ngn"));
 
     // guest shorten works, premium features don't
     const guest = await call(base, "POST", "/api/guest/shorten",
@@ -117,12 +125,12 @@ async function registerVerified(base, name, email, password) {
     cookie = "";
     const admin = await registerVerified(base, "Owner", "admin@example.com", "adminpass123");
     assert.equal(admin.json.user.role, "admin");
-    assert.equal(admin.json.user.plan, "premium");
+    assert.equal(admin.json.user.plan, "business");
     const overview = await call(base, "GET", "/api/admin/overview");
     assert.equal(overview.json.users, 2);
     const grant = await call(base, "POST",
       `/api/admin/users/${freeUserId}/grant-premium`);
-    assert.equal(grant.json.user.plan, "premium");
+    assert.equal(grant.json.user.plan, "business");
 
     // now premium: custom alias + geo + password + stats
     cookie = "";
@@ -195,7 +203,14 @@ async function registerVerified(base, name, email, password) {
     const checkout = await call(base, "POST", "/api/checkout",
       { provider: "stripe", plan: "monthly" });
     assert.equal(checkout.status, 400);
-    assert.match(checkout.json.error, /not configured/);
+assert.match(checkout.json.error, /not configured/);
+    const entCheckout = await call(base, "POST", "/api/checkout",
+      { provider: "stripe", plan: "enterprise", period: "monthly" });
+    assert.equal(entCheckout.status, 400);
+    assert.match(entCheckout.json.error, /support@sniplink\.xyz/);
+    const ngnCheckout = await call(base, "POST", "/api/checkout",
+      { provider: "paystack", plan: "pro", period: "monthly" });
+    assert.equal(ngnCheckout.status, 400);
 
     // admin bans link, then user
     cookie = "";
@@ -250,7 +265,7 @@ async function registerVerified(base, name, email, password) {
       assert.match(page.text, needle, path);
     }
     assert.match(home.text, /25 links a month/);
-    assert.match(home.text, /Premium adds/);
+    assert.match(home.text, /Pro adds|Business/);
     const badDest = await call(base, "POST", "/api/guest/shorten",
       { url: "http://192.168.1.1/router" });
     assert.equal(badDest.status, 400);
@@ -261,6 +276,86 @@ async function registerVerified(base, name, email, password) {
       { url: "https://sniplink.xyz/bad", reason: "malware", details: "test" });
     assert.equal(report.status, 201);
     assert.ok(report.json.id);
+
+
+    // ---- 4-tier pricing: Pro / Business gating, UTM, CSV, QR, scheduling, team ----
+    // "Other" (other@example.com) is free; admin grants Pro
+    const otherCookie = cookie;
+    cookie = "";
+    await call(base, "POST", "/api/auth/login",
+      { email: "admin@example.com", password: "adminpass123" });
+    const usersList = await call(base, "GET", "/api/admin/users");
+    const otherUser = usersList.json.users.find((u) => u.email === "other@example.com");
+    const grantPro = await call(base, "POST",
+      `/api/admin/users/${otherUser.id}/grant-plan`, { plan: "pro" });
+    assert.equal(grantPro.json.user.plan, "pro");
+    cookie = otherCookie;
+    const proAlias = await call(base, "POST", "/api/links",
+      { url: "https://example.com/pro", alias: "prolink" });
+    assert.equal(proAlias.status, 201);
+    const proGeo = await call(base, "POST", "/api/links",
+      { url: "https://example.com/x", geoRedirects: { NG: "https://example.com/ng" } });
+    assert.equal(proGeo.status, 402);
+    assert.equal(proGeo.json.requiredPlan, "business");
+    const proBulk = await call(base, "POST", "/api/bulk",
+      { urls: ["https://example.com/a"] });
+    assert.equal(proBulk.status, 402);
+    const utm = await call(base, "POST", "/api/utm/build",
+      { url: "https://example.com/landing", source: "instagram",
+        medium: "social", campaign: "launch" });
+    assert.equal(utm.status, 200);
+    assert.match(utm.json.url, /utm_source=instagram/);
+    assert.match(utm.json.url, /utm_campaign=launch/);
+    const csv = await call(base, "GET", "/api/export/links.csv");
+    assert.equal(csv.status, 200);
+    assert.match(csv.headers.get("content-type"), /text\/csv/);
+    assert.match(csv.text, /prolink/);
+    const qrStd = await call(base, "GET", "/api/qr/prolink");
+    assert.equal(qrStd.status, 302);
+    const qrCustom = await call(base, "GET",
+      "/api/qr/prolink?color=075985&size=512");
+    assert.equal(qrCustom.status, 302);
+    assert.match(qrCustom.headers.get("location"), /color=075985/);
+    // free user cannot customise QR or use UTM/CSV
+    cookie = "";
+    await registerVerified(base, "Free2", "free2@example.com", "password123");
+    const freeQrCustom = await call(base, "GET",
+      "/api/qr/prolink?color=075985");
+    assert.equal(freeQrCustom.status, 402);
+    const freeUtm = await call(base, "POST", "/api/utm/build",
+      { url: "https://example.com/", source: "x" });
+    assert.equal(freeUtm.status, 402);
+    assert.equal(freeUtm.json.requiredPlan, "pro");
+    const freeCsv = await call(base, "GET", "/api/export/links.csv");
+    assert.equal(freeCsv.status, 402);
+    // admin grants Business to Other; scheduling + team
+    cookie = "";
+    await call(base, "POST", "/api/auth/login",
+      { email: "admin@example.com", password: "adminpass123" });
+    const grantBiz = await call(base, "POST",
+      `/api/admin/users/${otherUser.id}/grant-plan`, { plan: "business" });
+    assert.equal(grantBiz.json.user.plan, "business");
+    cookie = otherCookie;
+    const future = Date.now() + 3600000;
+    const scheduled = await call(base, "POST", "/api/links",
+      { url: "https://example.com/later", alias: "later1", activateAt: future });
+    assert.equal(scheduled.status, 201);
+    const earlyHit = await call(base, "GET", "/later1");
+    assert.equal(earlyHit.status, 200);
+    assert.match(earlyHit.text, /scheduled|not yet/i);
+    const invite = await call(base, "POST", "/api/team/invite",
+      { email: "free2@example.com", role: "member" });
+    assert.ok([200, 201].includes(invite.status), JSON.stringify(invite.json));
+    const team = await call(base, "GET", "/api/team");
+    assert.equal(team.status, 200);
+    assert.ok(JSON.stringify(team.json).includes("free2@example.com"));
+    // member sees workspace links
+    cookie = "";
+    await call(base, "POST", "/api/auth/login",
+      { email: "free2@example.com", password: "password123" });
+    const memberLinks = await call(base, "GET", "/api/my/links");
+    assert.ok(JSON.stringify(memberLinks.json).includes("prolink"),
+      "team member should see workspace links");
 
     console.log("All smoke tests passed ✓");
   } finally {
