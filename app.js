@@ -339,7 +339,7 @@ function viewHome() {
 
   <section class="card">
     <h2 style="text-align:center">SnipLink vs the old guard</h2>
-    <table>
+    <div class="table-wrap compare-wrap" tabindex="0" aria-label="Comparison table, scroll sideways for more"><table>
       <tr><th>Feature</th><th>SnipLink</th><th>TinyURL</th><th>Bitly</th></tr>
       <tr><td>Free links</td><td>25 / month</td><td>Basic</td><td>Limited</td></tr>
       <tr><td>Geo &amp; device targeting</td><td>✅ Business, city-level</td><td>❌</td><td>Paid tiers</td></tr>
@@ -347,7 +347,7 @@ function viewHome() {
       <tr><td>QR codes</td><td>✅ Free standard, Pro custom</td><td>❌</td><td>Paid tiers</td></tr>
       <tr><td>Team accounts &amp; API</td><td>✅ Business</td><td>❌</td><td>Paid tiers</td></tr>
       <tr><td>Pricing</td><td>✅ Pro from $7/mo</td><td>❌</td><td>❌</td></tr>
-    </table>
+    </table></div>
     <p class="hint" style="text-align:center">Read the full comparison on our
       <a href="https://blog.sniplink.xyz/sniplink-vs-tinyurl-bitly">blog</a>.</p>
   </section>
@@ -1858,7 +1858,7 @@ async function loadMyLinks() {
         ? "No links match your search." : "No links yet — create your first one above."}</p>`;
       return;
     }
-    area.innerHTML = `<div class="links-table-wrap" style="overflow-x:auto"><table>
+    area.innerHTML = `<div class="links-table-wrap" tabindex="0" aria-label="Your links, scroll sideways for more"><table>
       <thead><tr><th>Short link</th><th>Destination</th><th>Clicks</th>
       <th>Created</th><th>Actions</th></tr></thead><tbody>
       ${shown.map((l) => `<tr>
@@ -2136,11 +2136,11 @@ async function loadApiKeys() {
   try {
     const { keys } = await api("/api/api-keys");
     area.innerHTML = keys.length
-      ? `<table><thead><tr><th>Label</th><th>Created</th><th></th></tr></thead><tbody>
+      ? `<div class="table-wrap api-wrap" tabindex="0" aria-label="API keys, scroll sideways for more"><table><thead><tr><th>Label</th><th>Created</th><th></th></tr></thead><tbody>
          ${keys.map((k) => `<tr><td>${esc(k.label)}</td>
            <td>${new Date(k.createdAt).toLocaleDateString()}</td>
            <td><button class="small danger" data-revoke="${esc(k.id)}">Revoke</button></td></tr>`).join("")}
-         </tbody></table>`
+         </tbody></table></div>`
       : "<p class='hint'>No API keys yet.</p>";
     area.querySelectorAll("[data-revoke]").forEach((b) =>
       b.addEventListener("click", async () => {
@@ -2186,11 +2186,11 @@ async function viewAdmin() {
         <div class="stat"><div class="num">${o.bannedUsers + o.bannedLinks}</div><div class="lbl">Banned (users+links)</div></div>
       </div>
       ${o.payments.length ? `<section class="card"><h2>Recent payments</h2>
-        <table><thead><tr><th>When</th><th>User</th><th>Plan</th><th>Amount</th><th>Via</th></tr></thead>
+        <div class="table-wrap" tabindex="0" aria-label="Recent payments, scroll sideways for more"><table><thead><tr><th>When</th><th>User</th><th>Plan</th><th>Amount</th><th>Via</th></tr></thead>
         <tbody>${o.payments.map((p) => `<tr>
           <td>${new Date(p.at).toLocaleString()}</td><td>${esc(p.email)}</td>
           <td>${esc(p.plan)}</td><td>${p.currency && p.currency !== "USD" ? esc(p.currency) + " " : "$"}${Number(p.amount).toLocaleString()}</td>
-          <td>${esc(p.provider)}</td></tr>`).join("")}</tbody></table></section>` : ""}`;
+          <td>${esc(p.provider)}</td></tr>`).join("")}</tbody></table></div></section>` : ""}`;
   } catch (err) {
     document.getElementById("admin-overview").innerHTML = errorBox(err.message);
   }
@@ -2201,7 +2201,7 @@ async function viewAdmin() {
     const area = document.getElementById("admin-area");
     area.innerHTML = "<p class='hint'>Loading users…</p>";
     const { users } = await api("/api/admin/users");
-    area.innerHTML = `<div style="overflow-x:auto"><table>
+    area.innerHTML = `<div class="table-wrap" tabindex="0" aria-label="Table, scroll sideways for more"><table>
       <thead><tr><th>User</th><th>Plan</th><th>Links</th><th>Clicks</th>
       <th>Joined</th><th>Actions</th></tr></thead><tbody>
       ${users.map((u) => `<tr>
@@ -2257,7 +2257,7 @@ async function viewAdmin() {
     area.innerHTML = `
       <input id="link-search" type="search" placeholder="🔎 Search alias, destination or owner…"
         style="margin-bottom:12px">
-      <div style="overflow-x:auto"><table>
+      <div class="table-wrap" tabindex="0" aria-label="Table, scroll sideways for more"><table>
       <thead><tr><th>Short link</th><th>Destination</th><th>Owner</th>
       <th>Clicks</th><th>Actions</th></tr></thead><tbody id="link-rows">
       ${links.map((l) => `<tr data-search="${esc((l.alias + " " + l.url + " " + l.ownerEmail).toLowerCase())}">
@@ -2395,7 +2395,7 @@ async function viewAdmin() {
     document.getElementById("tab-links").classList.remove("active");
     const area = document.getElementById("admin-area");
     const { reports } = await api("/api/admin/abuse-reports");
-    area.innerHTML = reports.length ? `<div style="overflow-x:auto"><table>
+    area.innerHTML = reports.length ? `<div class="table-wrap" tabindex="0" aria-label="Table, scroll sideways for more"><table>
       <thead><tr><th>When</th><th>Reported link</th><th>Reason</th><th>Details</th><th>Reporter</th></tr></thead>
       <tbody>${reports.map((r) => `<tr><td>${new Date(r.createdAt).toLocaleString()}</td>
         <td><div class="dest">${esc(r.url)}</div></td><td>${esc(r.reason)}</td>

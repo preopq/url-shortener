@@ -1108,7 +1108,7 @@ function schedulePage(link, scheduled) {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${title} — SnipLink</title>
 <style>body{font-family:system-ui,sans-serif;background:#dff2fa;color:#17303f;display:grid;place-items:center;min-height:100vh;margin:0}
-.card{background:#fff;padding:32px;border-radius:18px;max-width:400px;width:90%;box-shadow:0 12px 32px rgba(27,79,114,.12);text-align:center}
+.card{background:#fff;padding:28px 22px;border-radius:18px;max-width:400px;width:calc(100% - 32px);box-sizing:border-box;overflow-wrap:break-word;box-shadow:0 12px 32px rgba(27,79,114,.12);text-align:center}
 .hint{color:#5b7183;line-height:1.55}</style></head>
 <body><div class="card"><h2>${title}</h2><p class="hint">${body}</p></div></body></html>`;
 }
@@ -1118,8 +1118,8 @@ function interstitialPage(destination) {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Open in browser — SnipLink</title>
 <style>body{font-family:system-ui,sans-serif;background:#dff2fa;color:#17303f;display:grid;place-items:center;min-height:100vh;margin:0}
-.card{background:#fff;padding:32px;border-radius:18px;max-width:400px;width:90%;box-shadow:0 12px 32px rgba(27,79,114,.12);text-align:center}
-a.btn{display:block;padding:14px;margin:12px 0;background:#1b4f72;color:#fff;border-radius:10px;font-weight:700;text-decoration:none}
+.card{background:#fff;padding:28px 22px;border-radius:18px;max-width:400px;width:calc(100% - 32px);box-sizing:border-box;overflow-wrap:break-word;box-shadow:0 12px 32px rgba(27,79,114,.12);text-align:center}
+a.btn{display:block;padding:15px;min-height:24px;margin:12px 0;background:#1b4f72;color:#fff;border-radius:10px;font-weight:700;text-decoration:none}
 a.alt{background:#d9a05b}.hint{color:#5b7183;font-size:.92rem;line-height:1.55}</style></head>
 <body><div class="card"><h2>Open in your browser</h2>
 <p class="hint">You're viewing this inside an app's built-in browser, which can break logins, payments and downloads. Tap the <strong>⋯</strong> or share menu and choose <strong>“Open in browser”</strong> (Chrome/Safari).</p>
@@ -1131,14 +1131,14 @@ function bioPage(user, links, origin) {
   const items = links.map((l) =>
     `<a class="bio-link" href="${origin}/${escapeHtml(l.alias)}">${escapeHtml(l.title || l.alias)}</a>`).join("");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${escapeHtml(user.bioTitle || user.name)} — SnipLink</title>
 <meta name="description" content="${escapeHtml(user.bioText || "")}">
 <link rel="canonical" href="${origin}/bio/${escapeHtml(user.username)}">
 <style>body{font-family:system-ui,sans-serif;background:linear-gradient(160deg,#dff2fa,#fff7ea);color:#17303f;margin:0;min-height:100vh}
-.wrap{max-width:520px;margin:0 auto;padding:48px 20px;text-align:center}
+*{box-sizing:border-box}body{overflow-x:clip}.wrap{max-width:520px;margin:0 auto;padding:40px 18px calc(40px + env(safe-area-inset-bottom));text-align:center}h1{font-size:clamp(1.6rem,7vw,2.2rem);line-height:1.2;overflow-wrap:break-word}p{line-height:1.55;overflow-wrap:break-word}
 .avatar{width:84px;height:84px;border-radius:50%;background:#0284c7;color:#fff;font-size:36px;font-weight:800;display:grid;place-items:center;margin:0 auto 14px}
-.bio-link{display:block;background:#fff;border:1.5px solid #dbeafe;border-radius:14px;padding:16px;margin:12px 0;font-weight:700;color:#075985;text-decoration:none}
+.bio-link{display:flex;align-items:center;justify-content:center;min-height:56px;background:#fff;border:1.5px solid #dbeafe;border-radius:14px;padding:15px 16px;overflow-wrap:anywhere;margin:12px 0;font-weight:700;color:#075985;text-decoration:none}
 footer{color:#5b7183;font-size:.85rem;margin-top:36px}footer a{color:#075985}</style></head>
 <body><div class="wrap"><div class="avatar">${escapeHtml((user.name || "S").slice(0,1).toUpperCase())}</div>
 <h1>${escapeHtml(user.bioTitle || user.name)}</h1>
@@ -2415,9 +2415,9 @@ function passwordPage(alias) {
 <style>body{font-family:system-ui,sans-serif;background:#dff2fa;color:#17303f;
 display:grid;place-items:center;min-height:100vh;margin:0}
 .card{background:#fff;padding:32px;border-radius:18px;max-width:360px;width:90%;
-box-shadow:0 12px 32px rgba(27,79,114,.12)}input{width:100%;padding:12px;
+box-shadow:0 12px 32px rgba(27,79,114,.12);box-sizing:border-box}input{width:100%;padding:13px;font-size:16px;min-height:48px;
 border:1.5px solid #dce8ee;border-radius:10px;box-sizing:border-box}
-button{width:100%;padding:13px;margin-top:14px;background:#1b4f72;color:#fff;
+button{width:100%;padding:14px;min-height:50px;font-size:16px;margin-top:14px;background:#1b4f72;color:#fff;
 border:0;border-radius:10px;font-weight:700;cursor:pointer}
 .err{color:#b3261e}</style></head><body><div class="card">
 <h2>🔒 Password required</h2><p>This link is password-protected.</p>

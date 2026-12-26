@@ -463,6 +463,187 @@ html.booting #app,html.booting #nav-auth{visibility:hidden}html.booting body::af
   .adv-title strong{font-size:1.25rem}
 }
 
+/* ===== All pages & features: adaptive mobile layout =====
+   Comprehensive pass over home, pricing, features, auth, My Links,
+   Create Link, Bulk, Tools, Settings, Admin, checkout, legal pages
+   and blog (blog inlines this file). Breakpoints 860/640/480/340.
+   Rules appended last so they win over earlier partial fixes.
+   Goals: no horizontal page overflow, tables scroll inside wrappers,
+   16px inputs, >=44px tap targets, grids/rows stack, long
+   URLs/emails/codes break instead of stretching the page. */
+
+/* --- global shrink/wrap safety (all widths) --- */
+body{overflow-x:clip}
+.wrap,.card,.plan,.feature,.geo-box,.result,.upsell,.adv-panel{min-width:0}
+fieldset{min-width:0}
+legend{max-width:100%;overflow-wrap:break-word}
+p,li,td,th,h1,h2,h3,label,.hint,.error,.success{overflow-wrap:break-word}
+.wrap a,.footer a,.result a{overflow-wrap:anywhere}
+code{overflow-wrap:anywhere}
+pre{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+input,textarea,select{max-width:100%;min-width:0}
+input,select{min-height:48px}
+textarea{min-height:48px;line-height:1.45}
+input[type=checkbox],input[type=radio]{width:22px;height:22px;min-height:22px;
+  flex:none;accent-color:var(--sky-dark);margin:0}
+label:has(>input[type=checkbox]){min-height:48px;padding:8px 0;line-height:1.45}
+button,.button-like{line-height:1.3;overflow-wrap:break-word;max-width:100%}
+button.small,.button-like.small{min-height:44px;padding:9px 13px}
+select{min-height:44px}
+.shorten-row{flex-wrap:wrap}
+.shorten-row>*{min-width:0}
+.alias-row{min-width:0}
+.alias-prefix{flex:none}
+.alias-row input{flex:1;min-width:0}
+.row-between>*{min-width:0}
+.actions>*{min-width:0}
+.open-link{display:inline-flex;align-items:center;justify-content:center;
+  min-width:44px;min-height:44px;padding:6px}
+.table-wrap,.links-table-wrap{overflow-x:auto;max-width:100%;
+  -webkit-overflow-scrolling:touch;border-radius:12px}
+.table-wrap:focus-visible,.links-table-wrap:focus-visible{
+  outline:3px solid rgba(126,200,227,.6);outline-offset:2px}
+.badge{white-space:normal;text-align:center}
+.qr{max-width:100%}
+details summary{min-height:44px}
+.toast{max-width:calc(100vw - 24px);overflow-wrap:anywhere;line-height:1.4}
+
+/* --- <=860px: tablets & large phones --- */
+@media(max-width:860px){
+  .card{margin:16px 0}
+  .card.narrow{margin:20px auto}
+  .hero h1{font-size:clamp(1.9rem,7vw,2.6rem)}
+  .grid{grid-template-columns:repeat(2,1fr);gap:14px}
+  .pricing,.pricing-4{grid-template-columns:repeat(2,1fr);gap:16px}
+  .plan{padding:22px 20px}
+  .plan ul{line-height:1.85}
+  .plan-cta button,.plan-cta a{width:100%;min-height:48px;
+    display:inline-flex;align-items:center;justify-content:center}
+  .shorten-row>*{flex:1 1 200px}
+  .geo-rule{grid-template-columns:88px 1fr 1fr}
+  .geo-rule .geo-url{grid-column:1/-2}
+  /* Tables: real table layout inside a scrolling wrapper; unwrapped
+     tables scroll themselves. Cells wrap instead of forcing nowrap. */
+  table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch;
+    white-space:normal;max-width:100%}
+  .table-wrap table,.links-table-wrap table{display:table;width:100%;
+    min-width:620px;overflow:visible}
+  .table-wrap.compare-wrap table{min-width:540px}
+  .table-wrap.api-wrap table{min-width:440px}
+  th,td{padding:10px 8px;overflow-wrap:break-word}
+  td .dest{min-width:150px;max-width:280px}
+  td .actions{min-width:180px}
+  td .actions button,td .actions a{flex:1 1 84px}
+  td .actions select{flex:1 1 130px;width:auto}
+  /* My Links / Admin headers: search + export share the row */
+  .card>.row-between .actions{flex:1 1 100%;width:100%}
+  #link-search{flex:1 1 180px;max-width:none!important}
+  .card>.row-between .actions a{flex:none;display:inline-flex;
+    align-items:center}
+  .tabs button{flex:1 1 auto}
+  .result .actions button,.result .actions a{flex:1 1 150px}
+  .footer{line-height:1.6}
+  .footer a{display:inline-flex;align-items:center;min-height:44px;
+    padding:2px 6px}
+  .wrap main h1,.wrap>h1{font-size:1.75rem;line-height:1.25}
+  .wrap ul,.wrap ol{padding-left:22px}
+  .wrap li{line-height:1.6}
+}
+
+/* --- <=640px: phones --- */
+@media(max-width:640px){
+  .grid{grid-template-columns:1fr;gap:12px}
+  .pricing,.pricing-4{grid-template-columns:1fr}
+  .stats-grid{grid-template-columns:1fr 1fr;gap:10px}
+  .feature{padding:18px}
+  .hero .button-like.big{display:flex;width:100%;max-width:360px;
+    margin:8px auto;align-items:center;justify-content:center}
+  .shorten-row{flex-direction:column}
+  .shorten-row>*{flex:none;width:100%}
+  /* Geo rule: country/region, city/remove, destination full width
+     (city was squeezed into a 70px column before) */
+  .geo-rule{grid-template-columns:1fr 1fr;gap:8px;
+    grid-template-areas:"country region" "city remove" "url url"}
+  .geo-country{grid-area:country}
+  .geo-region{grid-area:region}
+  .geo-city{grid-area:city}
+  .geo-rule .geo-url{grid-area:url;grid-column:auto}
+  .geo-rule>button{grid-area:remove;min-height:48px}
+  .geo-box{padding:12px 12px 14px}
+  /* Primary form actions go full width */
+  form>button.primary,form>button.danger,form>button.gold,
+  #bulk-btn,#settings-logout,#new-key,#twofa-setup-btn,#add-geo{
+    width:100%;min-height:50px}
+  .actions button,.actions a{flex:1 1 150px}
+  td .actions button,td .actions a{flex:1 1 84px}
+  .qr-box{flex-direction:column;align-items:center}
+  .qr-controls{width:100%;min-width:0}
+  .qr-controls input[type=color]{height:48px}
+  .tap-copy-wrap{display:flex;width:100%}
+  .tap-copy{flex:1;min-width:0}
+  .billing-toggle button{display:inline-flex;align-items:center;
+    justify-content:center;gap:6px;flex-wrap:wrap;min-height:48px}
+  .upsell,.result{padding:14px}
+  .toast{border-radius:16px;padding:12px 16px}
+  input[autocomplete="one-time-code"]{letter-spacing:6px!important;
+    font-size:1.4rem!important}
+}
+
+/* --- <=480px: small phones --- */
+@media(max-width:480px){
+  .wrap{padding:16px 12px 40px}
+  .card{padding:18px 14px;border-radius:15px;margin:14px 0}
+  .card.narrow{margin:14px auto;padding:20px 16px}
+  .hero{padding:12px 0 2px}
+  .hero h1{font-size:1.78rem}
+  .hero p{font-size:1rem}
+  h1.page{font-size:1.48rem}
+  h2{font-size:1.18rem}
+  .row-between{flex-direction:column;align-items:stretch;gap:8px}
+  .row-between>.badge{align-self:flex-start}
+  .row-between .actions{width:100%}
+  .row-between .actions button,.row-between .actions a{flex:1 1 130px}
+  .plan{padding:20px 16px;border-radius:16px}
+  .plan .price{font-size:2rem}
+  .feature{padding:16px}
+  .stat{padding:13px 8px}
+  .stat .num{font-size:1.35rem;overflow-wrap:break-word}
+  .alias-prefix{padding:0 9px;font-size:.94rem}
+  .tabs{gap:7px}
+  .tabs button{flex:1 1 42%;padding:9px 6px;font-size:.96rem}
+  .billing-toggle button{font-size:.94rem;padding:9px 6px}
+  .billing-toggle .badge{font-size:.7rem;padding:1px 7px}
+  .table-wrap table,.links-table-wrap table{min-width:600px}
+  .table-wrap.compare-wrap table{min-width:520px}
+  th{font-size:.76rem}
+  th,td{padding:9px 7px}
+  .footer{padding:22px 12px calc(22px + env(safe-area-inset-bottom))}
+  .wrap main h1,.wrap>h1{font-size:1.55rem}
+  input[autocomplete="one-time-code"]{letter-spacing:5px!important;
+    font-size:1.3rem!important}
+  .result,.upsell{padding:13px 12px}
+  code{font-size:.9em}
+}
+
+/* --- <=340px: very small phones --- */
+@media(max-width:340px){
+  .wrap{padding:14px 10px 36px}
+  .card{padding:16px 12px}
+  .hero h1{font-size:1.55rem}
+  h1.page{font-size:1.35rem}
+  .stats-grid{grid-template-columns:1fr 1fr;gap:8px}
+  .stat .num{font-size:1.2rem}
+  .stat .lbl{font-size:.8rem}
+  .alias-prefix{padding:0 7px;font-size:.88rem}
+  .geo-box{padding:10px}
+  .geo-rule{gap:7px}
+  .tabs button{font-size:.9rem}
+  .plan .price{font-size:1.85rem}
+  .feature{padding:14px}
+  .qr{width:150px;height:150px}
+  input[autocomplete="one-time-code"]{letter-spacing:4px!important}
+}
+
 </style>
   <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"SnipLink","url":"https://sniplink.xyz/","applicationCategory":"UtilitiesApplication","operatingSystem":"Web","offers":[{"@type":"Offer","name":"Free","price":"0","priceCurrency":"USD"},{"@type":"Offer","name":"Pro monthly","price":"7","priceCurrency":"USD"},{"@type":"Offer","name":"Pro yearly","price":"70","priceCurrency":"USD"},{"@type":"Offer","name":"Business monthly","price":"19","priceCurrency":"USD"},{"@type":"Offer","name":"Business yearly","price":"190","priceCurrency":"USD"}]}</script>
 <script>try{if(location.pathname!=="/"||localStorage.getItem("sniplink-logged-in")||localStorage.getItem("sniplink-session-token"))document.documentElement.classList.add("booting");setTimeout(function(){document.documentElement.classList.remove("booting")},10000)}catch(e){if(location.pathname!=="/")document.documentElement.classList.add("booting");setTimeout(function(){document.documentElement.classList.remove("booting")},10000)}</script></head>
@@ -859,7 +1040,7 @@ function viewHome() {
 
   <section class="card">
     <h2 style="text-align:center">SnipLink vs the old guard</h2>
-    <table>
+    <div class="table-wrap compare-wrap" tabindex="0" aria-label="Comparison table, scroll sideways for more"><table>
       <tr><th>Feature</th><th>SnipLink</th><th>TinyURL</th><th>Bitly</th></tr>
       <tr><td>Free links</td><td>25 / month</td><td>Basic</td><td>Limited</td></tr>
       <tr><td>Geo &amp; device targeting</td><td>✅ Business, city-level</td><td>❌</td><td>Paid tiers</td></tr>
@@ -867,7 +1048,7 @@ function viewHome() {
       <tr><td>QR codes</td><td>✅ Free standard, Pro custom</td><td>❌</td><td>Paid tiers</td></tr>
       <tr><td>Team accounts &amp; API</td><td>✅ Business</td><td>❌</td><td>Paid tiers</td></tr>
       <tr><td>Pricing</td><td>✅ Pro from $7/mo</td><td>❌</td><td>❌</td></tr>
-    </table>
+    </table></div>
     <p class="hint" style="text-align:center">Read the full comparison on our
       <a href="https://blog.sniplink.xyz/sniplink-vs-tinyurl-bitly">blog</a>.</p>
   </section>
@@ -2378,7 +2559,7 @@ async function loadMyLinks() {
         ? "No links match your search." : "No links yet — create your first one above."}</p>`;
       return;
     }
-    area.innerHTML = `<div class="links-table-wrap" style="overflow-x:auto"><table>
+    area.innerHTML = `<div class="links-table-wrap" tabindex="0" aria-label="Your links, scroll sideways for more"><table>
       <thead><tr><th>Short link</th><th>Destination</th><th>Clicks</th>
       <th>Created</th><th>Actions</th></tr></thead><tbody>
       ${shown.map((l) => `<tr>
@@ -2656,11 +2837,11 @@ async function loadApiKeys() {
   try {
     const { keys } = await api("/api/api-keys");
     area.innerHTML = keys.length
-      ? `<table><thead><tr><th>Label</th><th>Created</th><th></th></tr></thead><tbody>
+      ? `<div class="table-wrap api-wrap" tabindex="0" aria-label="API keys, scroll sideways for more"><table><thead><tr><th>Label</th><th>Created</th><th></th></tr></thead><tbody>
          ${keys.map((k) => `<tr><td>${esc(k.label)}</td>
            <td>${new Date(k.createdAt).toLocaleDateString()}</td>
            <td><button class="small danger" data-revoke="${esc(k.id)}">Revoke</button></td></tr>`).join("")}
-         </tbody></table>`
+         </tbody></table></div>`
       : "<p class='hint'>No API keys yet.</p>";
     area.querySelectorAll("[data-revoke]").forEach((b) =>
       b.addEventListener("click", async () => {
@@ -2706,11 +2887,11 @@ async function viewAdmin() {
         <div class="stat"><div class="num">${o.bannedUsers + o.bannedLinks}</div><div class="lbl">Banned (users+links)</div></div>
       </div>
       ${o.payments.length ? `<section class="card"><h2>Recent payments</h2>
-        <table><thead><tr><th>When</th><th>User</th><th>Plan</th><th>Amount</th><th>Via</th></tr></thead>
+        <div class="table-wrap" tabindex="0" aria-label="Recent payments, scroll sideways for more"><table><thead><tr><th>When</th><th>User</th><th>Plan</th><th>Amount</th><th>Via</th></tr></thead>
         <tbody>${o.payments.map((p) => `<tr>
           <td>${new Date(p.at).toLocaleString()}</td><td>${esc(p.email)}</td>
           <td>${esc(p.plan)}</td><td>${p.currency && p.currency !== "USD" ? esc(p.currency) + " " : "$"}${Number(p.amount).toLocaleString()}</td>
-          <td>${esc(p.provider)}</td></tr>`).join("")}</tbody></table></section>` : ""}`;
+          <td>${esc(p.provider)}</td></tr>`).join("")}</tbody></table></div></section>` : ""}`;
   } catch (err) {
     document.getElementById("admin-overview").innerHTML = errorBox(err.message);
   }
@@ -2721,7 +2902,7 @@ async function viewAdmin() {
     const area = document.getElementById("admin-area");
     area.innerHTML = "<p class='hint'>Loading users…</p>";
     const { users } = await api("/api/admin/users");
-    area.innerHTML = `<div style="overflow-x:auto"><table>
+    area.innerHTML = `<div class="table-wrap" tabindex="0" aria-label="Table, scroll sideways for more"><table>
       <thead><tr><th>User</th><th>Plan</th><th>Links</th><th>Clicks</th>
       <th>Joined</th><th>Actions</th></tr></thead><tbody>
       ${users.map((u) => `<tr>
@@ -2777,7 +2958,7 @@ async function viewAdmin() {
     area.innerHTML = `
       <input id="link-search" type="search" placeholder="🔎 Search alias, destination or owner…"
         style="margin-bottom:12px">
-      <div style="overflow-x:auto"><table>
+      <div class="table-wrap" tabindex="0" aria-label="Table, scroll sideways for more"><table>
       <thead><tr><th>Short link</th><th>Destination</th><th>Owner</th>
       <th>Clicks</th><th>Actions</th></tr></thead><tbody id="link-rows">
       ${links.map((l) => `<tr data-search="${esc((l.alias + " " + l.url + " " + l.ownerEmail).toLowerCase())}">
@@ -2915,7 +3096,7 @@ async function viewAdmin() {
     document.getElementById("tab-links").classList.remove("active");
     const area = document.getElementById("admin-area");
     const { reports } = await api("/api/admin/abuse-reports");
-    area.innerHTML = reports.length ? `<div style="overflow-x:auto"><table>
+    area.innerHTML = reports.length ? `<div class="table-wrap" tabindex="0" aria-label="Table, scroll sideways for more"><table>
       <thead><tr><th>When</th><th>Reported link</th><th>Reason</th><th>Details</th><th>Reporter</th></tr></thead>
       <tbody>${reports.map((r) => `<tr><td>${new Date(r.createdAt).toLocaleString()}</td>
         <td><div class="dest">${esc(r.url)}</div></td><td>${esc(r.reason)}</td>
@@ -3035,6 +3216,6 @@ async function consumeGoogleSessionFragment() {
 })();
 
 </script>
-  <script src="/consent.js?v=20261227a"></script>
+  <script src="/consent.js?v=20261227b"></script>
 </body>
 </html>
