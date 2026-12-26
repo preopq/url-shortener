@@ -77,6 +77,49 @@ function renderNav() {
   }
 }
 
+
+// ---------- tap-to-copy ----------
+let toastTimer=null;
+function showToast(msg){
+  let el=document.getElementById("toast");
+  if(!el){el=document.createElement("div");el.id="toast";el.className="toast";el.setAttribute("role","status");el.setAttribute("aria-live","polite");document.body.appendChild(el);}
+  el.textContent=msg;el.classList.add("show");
+  clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove("show"),2200);
+}
+async function copyText(text,el){
+  let ok=false;
+  try{await navigator.clipboard.writeText(text);ok=true;}catch{
+    try{const ta=document.createElement("textarea");ta.value=text;ta.style.position="fixed";ta.style.opacity="0";
+      document.body.appendChild(ta);ta.focus();ta.select();
+      ok=document.execCommand("copy");ta.remove();}catch{}
+  }
+  if(el){el.classList.remove("copied-flash");void el.offsetWidth;el.classList.add("copied-flash");
+    const hint=el.querySelector(".copy-hint");
+    if(hint){const old=hint.dataset.label||hint.textContent;hint.dataset.label=old;
+      hint.textContent=ok?"✓ Copied!":"Copy failed";
+      setTimeout(()=>{hint.textContent=old;},1800);}}
+  showToast(ok?"✓ Link copied to clipboard":"Couldn't copy — long-press to copy manually");
+  if(navigator.vibrate)try{navigator.vibrate(15);}catch{}
+  return ok;
+}
+// Short URL that copies on tap; separate ↗ opens it.
+function shortLinkHtml(url,label){
+  const shown=label||url.replace(/^https?:\/\//,"");
+  return `<span class="tap-copy-wrap"><button type="button" class="tap-copy" data-copy-url="${esc(url)}"
+    title="Tap to copy" aria-label="Copy ${esc(url)}"><span class="tap-copy-text">${esc(shown)}</span><span class="copy-hint" aria-hidden="true">📋 Tap to copy</span></button><a class="open-link" href="${esc(url)}" target="_blank" rel="noopener" title="Open link" aria-label="Open ${esc(url)} in a new tab">↗</a></span>`;
+}
+document.addEventListener("click",(e)=>{
+  const b=e.target.closest&&e.target.closest("[data-copy-url],[data-copy]");
+  if(!b)return;
+  const text=b.dataset.copyUrl||b.dataset.copy;
+  if(!text)return;
+  copyText(text,b.classList.contains("tap-copy")?b:null).then((ok)=>{
+    if(ok&&!b.classList.contains("tap-copy")&&b.tagName==="BUTTON"){
+      const old=b.dataset.label||b.textContent;b.dataset.label=old;b.textContent="Copied ✓";
+      setTimeout(()=>{b.textContent=old;},1800);}
+  });
+});
+
 function errorBox(msg) { return msg ? `<p class="error" role="alert">${esc(msg)}</p>` : ""; }
 
 async function googleButton() {
@@ -105,14 +148,9 @@ function renderRecent() {
   const list = recentLinks();
   el.innerHTML = list.length ? `<h3>Your recent links</h3>` + list.map((r) => `
     <div class="row-between" style="padding:8px 0;border-bottom:1px solid var(--line)">
-      <span style="min-width:0"><a href="${esc(r.shortUrl)}" target="_blank" rel="noopener"><strong>${esc(r.shortUrl.replace(/^https?:\/\//, ""))}</strong></a>
+      <span style="min-width:0">${shortLinkHtml(r.shortUrl)}
       <span class="hint" style="display:block;word-break:break-all">${esc(r.url)}</span></span>
-      <button type="button" class="small copy-recent" data-url="${esc(r.shortUrl)}">Copy</button>
     </div>`).join("") : "";
-  el.querySelectorAll(".copy-recent").forEach((b) => b.addEventListener("click", () => {
-    navigator.clipboard.writeText(b.dataset.url).catch(() => {});
-    b.textContent = "Copied ✓";
-  }));
 }
 
 function viewHome() {
@@ -259,8 +297,8 @@ function viewHome() {
         : await api("/api/guest/shorten", { method: "POST", body });
       const link = data.link;
       out.innerHTML = `<div class="result">
-        <div>Your short link:</div>
-        <a href="${esc(link.shortUrl)}" target="_blank" rel="noopener">${esc(link.shortUrl)}</a>
+        <div>Your short link — tap it to copy:</div>
+        ${shortLinkHtml(link.shortUrl)}
         <div class="actions" style="margin-top:10px">
           <button type="button" id="copy-btn">Copy</button>
           <button type="button" id="share-btn">Share</button>
@@ -268,13 +306,11 @@ function viewHome() {
                : '<a class="button-like" href="/signup">Save links with a free account</a>'}
         </div></div>`;
       saveRecent(link, url);
-      document.getElementById("copy-btn").addEventListener("click", (ev) => {
-        navigator.clipboard.writeText(link.shortUrl).catch(() => {});
-        ev.target.textContent = "Copied ✓";
-      });
+      document.getElementById("copy-btn").addEventListener("click", () =>
+        copyText(link.shortUrl));
       document.getElementById("share-btn").addEventListener("click", async () => {
         if (navigator.share) { try { await navigator.share({ url: link.shortUrl }); } catch {} }
-        else { navigator.clipboard.writeText(link.shortUrl).catch(() => {}); }
+        else { copyText(link.shortUrl); }
       });
     } catch (err) {
       if (err.status === 404 || err instanceof TypeError) {
@@ -282,8 +318,8 @@ function viewHome() {
           JSON.stringify({ u: url.startsWith("http") ? url : "https://" + url }))))
           .replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
         const instant = `${location.origin}${location.pathname}?r=${payload}`;
-        out.innerHTML = `<div class="result"><div>Your short link:</div>
-          <a href="${esc(instant)}" target="_blank" rel="noopener">${esc(instant)}</a>
+        out.innerHTML = `<div class="result"><div>Your short link — tap it to copy:</div>
+          ${shortLinkHtml(instant)}
           <p class="hint">Accounts, analytics and Pro/Business features need the backend deployed — see the README.</p></div>`;
       } else out.innerHTML = errorBox(err.message);
     }
@@ -707,7 +743,8 @@ function areaChart(hourly) {
   }).join("");
   const labels = data.map((d, i) => i % 2 === 0
     ? `<text x="${x(i)}" y="${H - 8}" class="chart-axis" text-anchor="middle">${new Date(d.t).getHours()}:00</text>` : "").join("");
-  const dots = data.map((d, i) => `<circle cx="${x(i)}" cy="${y(d.clicks)}" r="9" fill="transparent">
+  const dots = data.map((d, i) => `<circle cx="${x(i)}" cy="${y(d.clicks)}" r="11" fill="transparent" class="chart-hit"
+      data-tip="${esc(new Date(d.t).toLocaleString([], { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" }))} — ${d.clicks} visit${d.clicks === 1 ? "" : "s"}">
       <title>${new Date(d.t).toLocaleString([], { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" })} — ${d.clicks} visit${d.clicks === 1 ? "" : "s"}</title></circle>
     ${d.clicks ? `<circle cx="${x(i)}" cy="${y(d.clicks)}" r="3" class="chart-dot"/>` : ""}`).join("");
   return `<svg viewBox="0 0 ${W} ${H}" class="chart-svg" role="img" aria-label="Visits in the last 24 hours">
@@ -727,13 +764,16 @@ function donutChart(rows, total) {
   const segs = top.map((r, i) => {
     const frac = r.clicks / total;
     const seg = `<circle cx="110" cy="110" r="${R}" fill="none" stroke="${STAT_COLORS[i % STAT_COLORS.length]}"
-      stroke-width="34" stroke-dasharray="${Math.max(0, frac * C - 2)} ${C}"
+      stroke-width="34" stroke-dasharray="${Math.max(0, frac * C - 2)} ${C}" class="donut-seg"
+      data-filter-group="referrer" data-filter-value="${esc(r.value)}" tabindex="0" role="button"
+      aria-label="Filter by referrer ${esc(r.value)}"
+      data-tip="${esc(r.value)} — ${r.clicks} clicks (${pct(r.clicks, total)}%) · tap to filter"
       stroke-dashoffset="${-offset * C}" transform="rotate(-90 110 110)">
       <title>${esc(r.value)} — ${r.clicks} (${pct(r.clicks, total)}%)</title></circle>`;
     offset += frac;
     return seg;
   }).join("");
-  const legend = top.map((r, i) => `<div class="legend-row">
+  const legend = top.map((r, i) => `<div class="legend-row" data-filter-group="referrer" data-filter-value="${esc(r.value)}" tabindex="0" role="button" title="Tap to filter recent clicks" data-tip="${esc(r.value)} — ${r.clicks} clicks (${pct(r.clicks, total)}%) · tap to filter">
       <span class="legend-dot" style="background:${STAT_COLORS[i % STAT_COLORS.length]}"></span>
       <span class="legend-name">${esc(r.value)}</span>
       <strong>${r.clicks}</strong><span class="hint">${pct(r.clicks, total)}%</span></div>`).join("");
@@ -745,11 +785,12 @@ function donutChart(rows, total) {
     <div class="legend">${legend}</div></div>`;
 }
 
-function hBars(rows, total, format) {
+function hBars(rows, total, format, group) {
   const top = (rows || []).slice(0, 7);
   if (!top.length) return `<p class="hint">No data yet.</p>`;
   const max = Math.max(...top.map((r) => r.clicks));
-  return top.map((r, i) => `<div class="hbar-row">
+  return top.map((r, i) => `<div class="hbar-row${group ? " hbar-clickable" : ""}" ${group ? `data-filter-group="${group}" data-filter-value="${esc(r.value)}" tabindex="0" role="button" title="Tap to filter recent clicks"` : ""}
+      data-tip="${esc(format ? format(r.value) : r.value)} — ${r.clicks} clicks (${pct(r.clicks, total)}%)${group ? " · tap to filter" : ""}">
       <span class="hbar-name" title="${esc(r.value)}">${esc(format ? format(r.value) : r.value)}</span>
       <div class="hbar-track"><div class="hbar-fill" style="width:${Math.max(2, Math.round(r.clicks / max * 100))}%;
         background:linear-gradient(90deg,${STAT_COLORS[i % STAT_COLORS.length]}99,${STAT_COLORS[i % STAT_COLORS.length]})"></div></div>
@@ -776,58 +817,230 @@ function worldMap(byCountry, total) {
   const bubbles = (byCountry || []).filter((r) => COUNTRY_CENTROIDS[r.value]).map((r) => {
     const [lat, lon] = COUNTRY_CENTROIDS[r.value];
     const radius = 5 + 13 * Math.sqrt(r.clicks / max);
-    return `<circle cx="${px(lon)}" cy="${py(lat)}" r="${radius.toFixed(1)}" class="map-bubble">
+    return `<circle cx="${px(lon)}" cy="${py(lat)}" r="${radius.toFixed(1)}" class="map-bubble" data-filter-group="country" data-filter-value="${esc(r.value)}" tabindex="0" role="button"
+        data-tip="${esc(countryLabel(r.value))} — ${r.clicks} clicks (${pct(r.clicks, total)}%) · tap to filter">
         <title>${esc(countryLabel(r.value))} — ${r.clicks} (${pct(r.clicks, total)}%)</title></circle>
       <circle cx="${px(lon)}" cy="${py(lat)}" r="2.4" class="map-dot"/>`;
   }).join("");
   return `<svg viewBox="0 0 ${W} ${H}" class="chart-svg map-svg" role="img" aria-label="Visits by country map">${land}${bubbles}</svg>`;
 }
 
-function renderAdvancedStats(s) {
+// ----- interactive stats state -----
+let advSeq = 0;
+const advStates = new Map();
+function dailyBarsChart(rows) {
+  // rows: [{label, clicks}]
+  if (!rows.length) return `<p class="hint">No clicks in this range yet.</p>`;
+  const W = 720, H = 240, padL = 38, padR = 12, padT = 16, padB = 34;
+  const max = Math.max(4, ...rows.map((r) => r.clicks));
+  const niceMax = Math.ceil(max / 4) * 4;
+  const bw = (W - padL - padR) / rows.length;
+  const y = (v) => padT + (1 - v / niceMax) * (H - padT - padB);
+  const grid = [0, .25, .5, .75, 1].map((f) => {
+    const v = Math.round(niceMax * f);
+    return `<line x1="${padL}" y1="${y(v)}" x2="${W - padR}" y2="${y(v)}" class="chart-grid"/>
+      <text x="${padL - 8}" y="${y(v) + 4}" class="chart-axis" text-anchor="end">${v}</text>`;
+  }).join("");
+  const step = rows.length > 20 ? 5 : rows.length > 10 ? 2 : 1;
+  const bars = rows.map((r, i) => {
+    const h = Math.max(r.clicks ? 3 : 0, (H - padT - padB) * r.clicks / niceMax);
+    return `<rect x="${(padL + i * bw + bw * 0.15).toFixed(1)}" y="${(y(0) - h).toFixed(1)}"
+      width="${(bw * 0.7).toFixed(1)}" height="${h.toFixed(1)}" rx="3" class="day-bar"
+      data-tip="${esc(r.label)} — ${r.clicks} click${r.clicks === 1 ? "" : "s"}"><title>${esc(r.label)} — ${r.clicks}</title></rect>
+      ${i % step === 0 ? `<text x="${(padL + i * bw + bw / 2).toFixed(1)}" y="${H - 10}" class="chart-axis" text-anchor="middle">${esc(r.short)}</text>` : ""}`;
+  }).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart-svg" role="img" aria-label="Clicks per day">${grid}${bars}</svg>`;
+}
+function rangeRows(s, range) {
+  const days = (s.clicksByDay || []);
+  const fmt = (d) => new Date(d + "T00:00:00").toLocaleDateString([],
+    { day: "numeric", month: "short", year: "numeric" });
+  const mk = (arr) => arr.map((d) => ({ label: fmt(d.day), short: d.day.slice(5), clicks: d.clicks }));
+  if (range === "7d") return mk(days.slice(-7));
+  if (range === "30d") return mk(days.slice(-30));
+  return mk(days);
+}
+function rangeClicks(s, range) {
+  if (range === "24h") return s.clicksLast24h ?? (s.hourly || []).reduce((a, h) => a + h.clicks, 0);
+  if (range === "7d") return s.clicksLast7d ?? rangeRows(s, "7d").reduce((a, r) => a + r.clicks, 0);
+  if (range === "30d") return rangeRows(s, "30d").reduce((a, r) => a + r.clicks, 0);
+  return s.clicks || 0;
+}
+function animateCounters(root) {
+  root.querySelectorAll("[data-count]").forEach((el) => {
+    const target = Number(el.dataset.count) || 0;
+    if (!target || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      el.textContent = target; return;
+    }
+    const t0 = performance.now(), dur = 700;
+    const tick = (now) => {
+      const p = Math.min(1, (now - t0) / dur);
+      el.textContent = Math.round(target * (1 - Math.pow(1 - p, 3)));
+      if (p < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+function statsSummaryText(s, range) {
+  const top = (rows, fmt) => (rows || []).slice(0, 3)
+    .map((r) => `${fmt ? fmt(r.value) : r.value} (${r.clicks})`).join(", ") || "—";
+  return [
+    `📊 SnipLink stats${s.alias ? " for /" + s.alias : ""}`,
+    `Total clicks: ${s.clicks || 0} · Last 24h: ${s.clicksLast24h ?? 0} · Last 7 days: ${s.clicksLast7d ?? 0}`,
+    `Unique visitors: ${s.uniqueVisitors ?? 0}`,
+    `Top countries: ${top(s.byCountry, countryLabel)}`,
+    `Top referrers: ${top(s.byReferrer)}`,
+    `Devices: ${top(s.byDevice)}`,
+    s.url ? `Destination: ${s.url}` : "",
+  ].filter(Boolean).join("\n");
+}
+function renderAdvancedStats(s, opts = {}) {
+  const id = "adv-" + (++advSeq);
+  advStates.set(id, { s, range: "24h", chart: "area", filters: {}, onRefresh: opts.onRefresh || null });
+  queueMicrotask(() => hydrateAdvancedStats(id));
+  return `<div class="adv-stats" id="${id}"></div>`;
+}
+function hydrateAdvancedStats(id) {
+  const root = document.getElementById(id);
+  const st = advStates.get(id);
+  if (!root || !st) return;
+  const s = st.s, range = st.range;
   const total = s.clicks || 0;
   const tracked = (s.byCountry || []).reduce((a, r) => a + r.clicks, 0) || total;
   const updated = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const dayRows = (s.clicksByDay || []).slice(-14)
-    .map((d) => ({ value: d.day.slice(5), clicks: d.clicks }));
-  return `<div class="adv-stats">
+  const inRange = rangeClicks(s, range);
+  const rangeLabel = { "24h": "last 24 hours", "7d": "last 7 days", "30d": "last 30 days", all: "all time" }[range];
+  const mainChart = range === "24h" && st.chart === "area"
+    ? areaChart(s.hourly)
+    : dailyBarsChart(range === "24h"
+        ? (s.hourly || []).map((h) => ({ label: new Date(h.t).toLocaleString([],
+            { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" }),
+            short: new Date(h.t).getHours() + ":00", clicks: h.clicks }))
+        : rangeRows(s, range));
+  const activeFilters = Object.entries(st.filters).filter(([, v]) => v);
+  let recent = (s.recentClicks || []);
+  for (const [group, value] of activeFilters) {
+    recent = recent.filter((c) =>
+      group === "referrer" ? (c.referrerHost || "Direct") === value
+      : group === "device" ? c.device === value
+      : group === "country" ? c.country === value
+      : group === "browser" ? c.browser === value
+      : group === "os" ? c.os === value : true);
+  }
+  const rangeBtn = (r, label) =>
+    `<button type="button" class="range-btn${range === r ? " active" : ""}" data-range="${r}" aria-pressed="${range === r}">${label}</button>`;
+  root.innerHTML = `
     <div class="adv-head">
-      <div><div class="adv-title"><strong>${s.clicksLast24h ?? 0}</strong> tracked visits in the last day.</div>
-      <div class="hint">Last update at ${updated} · ${total} total clicks · ${s.clicksLast7d ?? 0} in the last 7 days</div></div>
+      <div><div class="adv-title"><strong data-count="${inRange}">0</strong> tracked visits in the ${rangeLabel}.</div>
+      <div class="hint">Last update at ${updated} · ${total} total clicks · ${s.clicksLast7d ?? 0} in the last 7 days · breakdowns below are all-time — tap a referrer, device or country to filter recent clicks</div></div>
       <span class="badge pro">Live analytics</span>
     </div>
+    <div class="adv-toolbar" role="group" aria-label="Statistics controls">
+      <div class="range-group">${rangeBtn("24h", "24h")}${rangeBtn("7d", "7 days")}${rangeBtn("30d", "30 days")}${rangeBtn("all", "All")}</div>
+      <div class="range-group" role="group" aria-label="Chart type">
+        <button type="button" class="range-btn${st.chart === "area" ? " active" : ""}" data-chart="area" aria-pressed="${st.chart === "area"}">📈 Area</button>
+        <button type="button" class="range-btn${st.chart === "bars" ? " active" : ""}" data-chart="bars" aria-pressed="${st.chart === "bars"}">📊 Bars</button>
+      </div>
+      <span class="actions">
+        ${st.onRefresh ? `<button type="button" class="small" data-adv-refresh>↻ Refresh</button>` : ""}
+        <button type="button" class="small" data-adv-copy>📋 Copy summary</button>
+      </span>
+    </div>
+    ${activeFilters.length ? `<div class="adv-filters">Filtering recent clicks:
+      ${activeFilters.map(([g, v]) => `<button type="button" class="filter-chip" data-clear-filter="${g}" title="Clear filter">${esc(g)}: ${esc(g === "country" ? countryLabel(v) : v)} ✕</button>`).join("")}
+      <button type="button" class="small" data-clear-all>Clear all</button></div>` : ""}
     <div class="stats-grid adv-kpis">
-      <div class="stat"><div class="num">${total}</div><div class="lbl">Total clicks</div></div>
-      <div class="stat"><div class="num">${s.uniqueVisitors ?? 0}</div><div class="lbl">Unique visitors</div></div>
-      <div class="stat"><div class="num">${(s.byCountry || []).filter((r) => r.value !== "Unknown").length}</div><div class="lbl">Countries</div></div>
-      <div class="stat"><div class="num">${(s.byReferrer || []).length}</div><div class="lbl">Referrers</div></div>
+      <div class="stat"><div class="num" data-count="${total}">0</div><div class="lbl">Total clicks</div></div>
+      <div class="stat"><div class="num" data-count="${s.uniqueVisitors ?? 0}">0</div><div class="lbl">Unique visitors</div></div>
+      <div class="stat"><div class="num" data-count="${(s.byCountry || []).filter((r) => r.value !== "Unknown").length}">0</div><div class="lbl">Countries</div></div>
+      <div class="stat"><div class="num" data-count="${(s.byReferrer || []).length}">0</div><div class="lbl">Referrers</div></div>
       <div class="stat"><div class="num">${s.lastClickAt ? new Date(s.lastClickAt).toLocaleDateString() : "—"}</div><div class="lbl">Last click</div></div>
     </div>
-    <section class="adv-panel">${areaChart(s.hourly)}</section>
+    <section class="adv-panel"><h3>Clicks · ${rangeLabel}</h3>${mainChart}</section>
     <div class="adv-two">
       <section class="adv-panel"><h3>Referrers.</h3>${donutChart(s.byReferrer, tracked)}</section>
-      <section class="adv-panel"><h3>Browsers.</h3>${hBars(s.byBrowser, tracked)}</section>
+      <section class="adv-panel"><h3>Browsers.</h3>${hBars(s.byBrowser, tracked, null, "browser")}</section>
     </div>
     <div class="adv-two">
       <section class="adv-panel"><h3>Countries.</h3>${worldMap(s.byCountry, tracked)}
-        <div class="map-top">${hBars(s.byCountry, tracked, countryLabel)}</div></section>
-      <section class="adv-panel"><h3>Operating systems.</h3>${hBars(s.byOs, tracked)}
-        <h3 class="adv-sub">Devices.</h3>${hBars(s.byDevice, tracked)}</section>
+        <div class="map-top">${hBars(s.byCountry, tracked, countryLabel, "country")}</div></section>
+      <section class="adv-panel"><h3>Operating systems.</h3>${hBars(s.byOs, tracked, null, "os")}
+        <h3 class="adv-sub">Devices.</h3>${hBars(s.byDevice, tracked, null, "device")}</section>
     </div>
     <div class="adv-two">
       <section class="adv-panel"><h3>Cities.</h3>${hBars(s.byCity, tracked)}</section>
       <section class="adv-panel"><h3>Campaigns &amp; sources.</h3>
         ${hBars(s.byUtmCampaign, tracked)}${(s.byUtmSource || []).length ? `<h3 class="adv-sub">UTM sources.</h3>${hBars(s.byUtmSource, tracked)}` : ""}</section>
     </div>
-    ${dayRows.length > 1 ? `<section class="adv-panel"><h3>Last 14 days.</h3>${hBars(dayRows, tracked)}</section>` : ""}
-    ${(s.recentClicks || []).length ? `<section class="adv-panel"><h3>Recent clicks.</h3>
-      <div style="overflow-x:auto"><table><thead><tr><th>When</th><th>Where</th><th>Referrer</th><th>Device</th></tr></thead>
-      <tbody>${s.recentClicks.slice(0, 10).map((c) => `<tr>
+    ${(s.recentClicks || []).length ? `<section class="adv-panel"><h3>Recent clicks${activeFilters.length ? ` (${recent.length} matching)` : ""}.</h3>
+      ${recent.length ? `<div style="overflow-x:auto"><table><thead><tr><th>When</th><th>Where</th><th>Referrer</th><th>Device</th></tr></thead>
+      <tbody>${recent.slice(0, 10).map((c) => `<tr>
         <td>${new Date(c.at).toLocaleString()}</td>
         <td>${esc([c.city, c.region, c.country ? countryLabel(c.country) : ""].filter(Boolean).join(", ") || "Unknown")}</td>
         <td>${esc(c.referrerHost || "Direct")}</td>
-        <td>${esc([c.device, c.browser, c.os].filter(Boolean).join(" · "))}</td></tr>`).join("")}</tbody></table></div></section>`
+        <td>${esc([c.device, c.browser, c.os].filter(Boolean).join(" · "))}</td></tr>`).join("")}</tbody></table></div>`
+      : `<p class="hint">No recent clicks match the selected filter.</p>`}</section>`
       : `<p class="hint">No clicks yet — share your short link and visits will appear here in real time.</p>`}
-  </div>`;
+    <div class="chart-tooltip" hidden></div>`;
+
+  // highlight active filter rows/segments
+  for (const [group, value] of activeFilters) {
+    root.querySelectorAll(`[data-filter-group="${group}"]`).forEach((el) => {
+      el.classList.toggle("filter-active", el.dataset.filterValue === value);
+      el.classList.toggle("filter-dim", el.dataset.filterValue !== value);
+    });
+  }
+  animateCounters(root);
+
+  root.querySelectorAll("[data-range]").forEach((b) => b.addEventListener("click", () => {
+    st.range = b.dataset.range; hydrateAdvancedStats(id);
+  }));
+  root.querySelectorAll("[data-chart]").forEach((b) => b.addEventListener("click", () => {
+    st.chart = b.dataset.chart; if (st.range !== "24h") st.range = "24h";
+    hydrateAdvancedStats(id);
+  }));
+  root.querySelector("[data-adv-copy]")?.addEventListener("click", () =>
+    copyText(statsSummaryText(s, range)));
+  root.querySelector("[data-adv-refresh]")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true; btn.textContent = "↻ Refreshing…";
+    try { st.s = await st.onRefresh(); showToast("✓ Stats refreshed"); }
+    catch (err) { showToast("Couldn't refresh stats"); }
+    hydrateAdvancedStats(id);
+  });
+  const toggleFilter = (el) => {
+    const g = el.dataset.filterGroup, v = el.dataset.filterValue;
+    st.filters[g] = st.filters[g] === v ? null : v;
+    hydrateAdvancedStats(id);
+  };
+  root.querySelectorAll("[data-filter-group]").forEach((el) => {
+    el.addEventListener("click", () => toggleFilter(el));
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleFilter(el); }
+    });
+  });
+  root.querySelectorAll("[data-clear-filter]").forEach((b) =>
+    b.addEventListener("click", () => { st.filters[b.dataset.clearFilter] = null; hydrateAdvancedStats(id); }));
+  root.querySelector("[data-clear-all]")?.addEventListener("click", () => {
+    st.filters = {}; hydrateAdvancedStats(id);
+  });
+  // tooltips (hover + tap)
+  const tip = root.querySelector(".chart-tooltip");
+  const showTip = (el, x, y) => {
+    tip.textContent = el.dataset.tip; tip.hidden = false;
+    const r = root.getBoundingClientRect();
+    tip.style.left = Math.min(r.width - 170, Math.max(4, x - r.left + 12)) + "px";
+    tip.style.top = Math.max(4, y - r.top - 38) + "px";
+  };
+  root.querySelectorAll("[data-tip]").forEach((el) => {
+    el.addEventListener("pointerenter", (e) => showTip(el, e.clientX, e.clientY));
+    el.addEventListener("pointermove", (e) => showTip(el, e.clientX, e.clientY));
+    el.addEventListener("pointerleave", () => { tip.hidden = true; });
+    el.addEventListener("focus", () => {
+      const r = el.getBoundingClientRect(); showTip(el, r.left + r.width / 2, r.top);
+    });
+    el.addEventListener("blur", () => { tip.hidden = true; });
+  });
 }
 
 async function viewDashboard() {
@@ -1036,8 +1249,8 @@ async function viewDashboard() {
     }
     try {
       const { link } = await api("/api/links", { method: "POST", body });
-      msg.innerHTML = `<div class="result">Created:
-        <a href="${esc(link.shortUrl)}" target="_blank" rel="noopener">${esc(link.shortUrl)}</a></div>`;
+      msg.innerHTML = `<div class="result">Created — tap to copy:
+        ${shortLinkHtml(link.shortUrl)}</div>`;
       e.target.reset();
       const geoBox = document.getElementById("geo-rules");
       if (geoBox) geoBox.innerHTML = "";
@@ -1052,7 +1265,7 @@ async function viewDashboard() {
     try {
       const data = await api("/api/bulk", { method: "POST", body: { urls } });
       msg.innerHTML = `<div class="result">${data.links.map((l) =>
-        `<div><a href="${esc(l.shortUrl)}" target="_blank" rel="noopener">${esc(l.shortUrl)}</a>
+        `<div>${shortLinkHtml(l.shortUrl)}
          <span class="hint">→ ${esc(l.url)}</span></div>`).join("")}
         ${(data.errors || []).map((e) => `<div class="error">${esc(e.url)}: ${esc(e.error)}</div>`).join("")}</div>`;
       loadMyLinks();
@@ -1077,10 +1290,7 @@ async function viewDashboard() {
           <button type="button" id="utm-copy">Copy</button>
           <button type="button" id="utm-use">Use in link creator ↑</button>
         </div></div>`;
-      document.getElementById("utm-copy").addEventListener("click", (ev) => {
-        navigator.clipboard.writeText(built).catch(() => {});
-        ev.target.textContent = "Copied ✓";
-      });
+      document.getElementById("utm-copy").addEventListener("click", () => copyText(built));
       document.getElementById("utm-use").addEventListener("click", () => {
         const input = document.getElementById("c-url");
         input.value = built;
@@ -1191,7 +1401,7 @@ async function loadMyLinks() {
       <thead><tr><th>Short link</th><th>Destination</th><th>Clicks</th>
       <th>Created</th><th>Actions</th></tr></thead><tbody>
       ${shown.map((l) => `<tr>
-        <td><a href="${esc(l.shortUrl)}" target="_blank" rel="noopener">/${esc(l.alias)}</a>
+        <td>${shortLinkHtml(l.shortUrl,"/"+l.alias)}
           ${l.banned ? '<span class="badge banned">Banned</span>' : ""}
           ${l.hasPassword ? "🔒" : ""}${(l.geoRedirects || []).length ? " 🌍" : ""}${l.activateAt || l.deactivateAt ? " 🗓️" : ""}
           ${l.title ? `<div class="dest">${esc(l.title)}</div>` : ""}</td>
@@ -1209,11 +1419,6 @@ async function loadMyLinks() {
         <tr id="detail-${esc(l.alias)}" hidden><td colspan="5"></td></tr>`).join("")}
       </tbody></table></div>`;
 
-    area.querySelectorAll("[data-copy]").forEach((b) =>
-      b.addEventListener("click", () => {
-        navigator.clipboard.writeText(b.dataset.copy).catch(() => {});
-        b.textContent = "Copied ✓";
-      }));
     area.querySelectorAll("[data-delete]").forEach((b) =>
       b.addEventListener("click", async () => {
         if (!confirm(`Delete /${b.dataset.delete}? This can't be undone.`)) return;
@@ -1289,7 +1494,7 @@ async function toggleStats(alias) {
           <a href="/pricing"><strong>Upgrade to Pro →</strong></a></div>`;
       return;
     }
-    row.firstElementChild.innerHTML = renderAdvancedStats(s);
+    row.firstElementChild.innerHTML = renderAdvancedStats(s, { onRefresh: () => api(`/api/my/links/${alias}/stats`) });
   } catch (err) { row.firstElementChild.innerHTML = errorBox(err.message); }
 }
 
@@ -1595,7 +1800,7 @@ async function viewAdmin() {
       <thead><tr><th>Short link</th><th>Destination</th><th>Owner</th>
       <th>Clicks</th><th>Actions</th></tr></thead><tbody id="link-rows">
       ${links.map((l) => `<tr data-search="${esc((l.alias + " " + l.url + " " + l.ownerEmail).toLowerCase())}">
-        <td><a href="${esc(l.shortUrl)}" target="_blank" rel="noopener">/${esc(l.alias)}</a>
+        <td>${shortLinkHtml(l.shortUrl,"/"+l.alias)}
           ${l.banned ? '<span class="badge banned">Banned</span>' : ""}
           ${l.hasPassword ? ' 🔒' : ""}</td>
         <td><div class="dest">${esc(l.url)}</div></td>
@@ -1650,14 +1855,14 @@ async function viewAdmin() {
       <section class="card" style="margin-top:18px">
         <div class="row-between"><h2>/${esc(l.alias)} ${l.banned ? '<span class="badge banned">Banned</span>' : ""}</h2>
         <button class="small" id="detail-close">Close ✕</button></div>
-        <p><a href="${esc(l.shortUrl)}" target="_blank" rel="noopener">${esc(l.shortUrl)}</a>
+        <p>${shortLinkHtml(l.shortUrl)}
         → <span style="word-break:break-all">${esc(l.url)}</span></p>
         <p class="hint">Owner: <strong>${esc(l.ownerName || "")} ${esc(l.ownerEmail)}</strong> ·
           Created ${new Date(l.createdAt).toLocaleString()} ·
           ${l.hasPassword ? "🔒 Password protected · " : ""}
           ${l.expiresAt ? "Expires " + new Date(l.expiresAt).toLocaleDateString() + " · " : ""}
           ${l.clickLimit ? "Click limit " + l.clickLimit : ""}</p>
-        ${renderAdvancedStats(st)}
+        ${renderAdvancedStats(st, { onRefresh: async () => (await api(`/api/admin/links/${alias}`)).stats })}
         <h3 style="margin-top:22px">✏️ Edit this link</h3>
         <form id="admin-edit-form">
           <label>Destination URL</label>
