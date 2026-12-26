@@ -615,6 +615,114 @@ assert.match(checkout.json.error, /not configured/);
     assert.equal(pw.status, 200);
     assert.equal(pw.json.user.hasPassword, true);
 
+    // ---- delete account (Settings danger zone) ----
+    cookie = String();
+    let del = await registerVerified(base, "Delete Me", "del@example.com", "password123");
+    assert.equal(del.status, 201);
+    const delToken = del.json.sessionToken;
+    del = await call(base, "POST", "/api/links",
+      { url: "https://example.com/bye" },
+      { Authorization: `Bearer ${delToken}` });
+    assert.equal(del.status, 201);
+    const delAlias = del.json.link.alias;
+    del = await call(base, "POST", "/api/account/delete",
+      { confirm: "delete", password: "password123" },
+      { Authorization: `Bearer ${delToken}` });
+    assert.equal(del.status, 400, "wrong confirm rejected");
+    del = await call(base, "POST", "/api/account/delete",
+      { confirm: "DELETE", password: "wrong-password" },
+      { Authorization: `Bearer ${delToken}` });
+    assert.equal(del.status, 401, "wrong password rejected");
+    // admin cannot self-delete
+    cookie = String();
+    del = await call(base, "POST", "/api/auth/login",
+      { email: "admin@example.com", password: "adminpass123" });
+    assert.equal(del.json.user.role, "admin");
+    del = await call(base, "POST", "/api/account/delete",
+      { confirm: "DELETE", password: "adminpass123" },
+      { Authorization: `Bearer ${del.json.sessionToken}` });
+    assert.equal(del.status, 403, "admin self-delete blocked");
+    // successful delete + goodbye email + cleanup
+    process.env.RESEND_API_KEY = "test-resend";
+    const delMail = [];
+    globalThis.fetch = async (url, opts) => {
+      if (String(url).includes("api.resend.com")) {
+        delMail.push(JSON.parse(opts.body));
+        return new Response("{}", { status: 200 });
+      }
+      return realFetch(url, opts);
+    };
+    try {
+      del = await call(base, "POST", "/api/account/delete",
+        { confirm: "DELETE", password: "password123" },
+        { Authorization: `Bearer ${delToken}` });
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.RESEND_API_KEY;
+    }
+    assert.equal(del.status, 200);
+    assert.equal(del.json.deleted, true);
+    assert.ok(delMail.some((m) => /account was deleted/i.test(m.subject) &&
+      m.to === "del@example.com"), "goodbye email sent");
+    cookie = String();
+    del = await call(base, "GET", "/api/me", null,
+      { Authorization: `Bearer ${delToken}` });
+    assert.equal(del.json.user, null, "deleted session gone");
+    del = await call(base, "POST", "/api/auth/login",
+      { email: "del@example.com", password: "password123" });
+    assert.equal(del.status, 401, "deleted user cannot sign in");
+    del = await call(base, "GET", "/" + delAlias);
+    assert.notEqual(del.status, 302, "deleted user links gone");
+    // Google-only delete with typed DELETE only
+    process.env.GOOGLE_CLIENT_ID = "test-client";
+    process.env.GOOGLE_CLIENT_SECRET = "test-secret";
+    globalThis.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes("oauth2.googleapis.com/token"))
+        return Response.json({ access_token: "x" });
+      if (u.includes("googleapis.com/oauth2/v3/userinfo"))
+        return Response.json({ sub: "g-2", email: "gdel@example.com",
+          email_verified: true, name: "G Del" });
+      return realFetch(url, opts);
+    };
+    try {
+      cookie = String();
+      del = await call(base, "GET", "/api/auth/google");
+      const st = new URL(del.headers.get("location")).searchParams.get("state");
+      del = await call(base, "GET",
+        `/api/auth/google/callback?code=abc&state=${st}`, null,
+        { Cookie: `sniplink_oauth_state=${st}` });
+      const gDelToken = new URLSearchParams(
+        new URL(del.headers.get("location")).hash.slice(1)).get("session");
+      cookie = String();
+      del = await call(base, "POST", "/api/account/delete",
+        { confirm: "DELETE" }, { Authorization: `Bearer ${gDelToken}` });
+      assert.equal(del.status, 200, "Google-only delete with typed DELETE");
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.GOOGLE_CLIENT_ID;
+      delete process.env.GOOGLE_CLIENT_SECRET;
+    }
+    // 2FA user deletes with authenticator code
+    cookie = String();
+    del = await registerVerified(base, "Two FA Del", "2fadel@example.com", "password123");
+    const tfaToken = del.json.sessionToken;
+    del = await call(base, "POST", "/api/account/2fa/setup", {},
+      { Authorization: `Bearer ${tfaToken}` });
+    const tfaSecret = del.json.secret;
+    del = await call(base, "POST", "/api/account/2fa/enable",
+      { code: totpNow(tfaSecret) },
+      { Authorization: `Bearer ${tfaToken}` });
+    assert.equal(del.status, 200);
+    del = await call(base, "POST", "/api/account/delete",
+      { confirm: "DELETE", code: wrongTotp(tfaSecret) },
+      { Authorization: `Bearer ${tfaToken}` });
+    assert.equal(del.status, 401, "wrong 2FA code rejected");
+    del = await call(base, "POST", "/api/account/delete",
+      { confirm: "DELETE", code: totpNow(tfaSecret) },
+      { Authorization: `Bearer ${tfaToken}` });
+    assert.equal(del.status, 200, "delete with 2FA code succeeds");
+
     console.log("All smoke tests passed ✓");
   } finally {
     server.close();

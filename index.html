@@ -492,9 +492,7 @@ function renderNav() {
       <a href="#" id="nav-logout">Log out (${esc(me.name.split(" ")[0])})</a>`;
     document.getElementById("nav-logout").addEventListener("click", async (e) => {
       e.preventDefault();
-      await api("/api/auth/logout", { method: "POST" }).catch(() => {});
-      me = null; clearSessionToken(); setLoggedInHint(false);
-      renderNav(); navigate("/");
+      await doLogout();
     });
   } else {
     el.innerHTML = `<a href="/login">Log in</a>
@@ -502,6 +500,17 @@ function renderNav() {
   }
 }
 
+
+
+// Log out everywhere this browser knows about: server session, bearer
+// token, cached profile and logged-in hint, then go home.
+async function doLogout() {
+  await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+  me = null; clearSessionToken(); setLoggedInHint(false);
+  try { localStorage.removeItem("sniplink-me"); } catch {}
+  renderNav(); navigate("/");
+  showToast("You have been logged out.");
+}
 
 // ---------- tap-to-copy ----------
 let toastTimer=null;
@@ -1817,13 +1826,98 @@ async function viewSettings() {
       <button id="new-key">Generate API key</button>
     </div>
     <div id="key-msg"></div>` : lockNote("business", "API access")}
+  </section>
+
+  <section class="card">
+    <h2>👋 Log out</h2>
+    <p class="hint">Signed in as ${esc(me.email)}. Logging out ends this
+      browser's session; your links keep working.</p>
+    <button id="settings-logout" style="margin-top:8px">Log out</button>
+  </section>
+
+  <section class="card" style="border-color:#fecaca">
+    <h2>⚠️ Danger zone</h2>
+    <div id="delete-account-area"></div>
   </section>`;
+  document.getElementById("settings-logout")
+    .addEventListener("click", doLogout);
+  loadDeleteAccount();
   loadPassword();
   loadSecurity();
   loadTeam();
   if (biz) { loadApiKeys(); loadDomains(); }
 }
 
+
+
+// ---------- delete account (danger zone) ----------
+function loadDeleteAccount() {
+  const area = document.getElementById("delete-account-area");
+  if (!area || !me) return;
+  if (me.role === "admin") {
+    area.innerHTML = `<p class="hint"><strong>Delete account</strong> is
+      disabled for admin accounts to protect the platform. Transfer admin
+      access first, or contact
+      <a href="mailto:support@sniplink.xyz">support@sniplink.xyz</a>.</p>`;
+    return;
+  }
+  const hasPassword = !!me.hasPassword;
+  const has2fa = !!me.twoFactorEnabled;
+  area.innerHTML = `
+    <p class="hint"><strong>Delete account.</strong> This permanently deletes
+      your account, all your short links, link-in-bio page, custom domains
+      and team memberships. This cannot be undone.</p>
+    <form id="delete-account-form">
+      <label for="delete-confirm">Type DELETE to confirm</label>
+      <input id="delete-confirm" autocomplete="off" placeholder="DELETE" required>
+      ${hasPassword ? `<label for="delete-password">Your password${has2fa
+        ? " (or use a 2FA code below)" : ""}</label>
+      <input id="delete-password" type="password"
+        autocomplete="current-password">` : ""}
+      ${has2fa ? `<label for="delete-code">Authenticator / backup code${hasPassword
+        ? " (or use your password above)" : ""}</label>
+      <input id="delete-code" inputmode="numeric" autocomplete="one-time-code"
+        placeholder="6-digit code">` : ""}
+      ${!hasPassword && !has2fa ? `<p class="hint">You signed up with Google,
+        so typing DELETE is enough to confirm.</p>` : ""}
+      <div id="delete-account-msg"></div>
+      <button class="danger" id="delete-account-btn" disabled
+        style="margin-top:14px">Permanently delete my account</button>
+    </form>`;
+  const confirmInput = document.getElementById("delete-confirm");
+  const btn = document.getElementById("delete-account-btn");
+  confirmInput.addEventListener("input", () => {
+    btn.disabled = confirmInput.value !== "DELETE";
+  });
+  document.getElementById("delete-account-form")
+    .addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById("delete-account-msg");
+      if (confirmInput.value !== "DELETE") {
+        msg.innerHTML = errorBox("Type DELETE to confirm account deletion.");
+        return;
+      }
+      if (!confirm("Permanently delete your SnipLink account and all " +
+          "your links? This cannot be undone.")) return;
+      btn.disabled = true;
+      try {
+        await api("/api/account/delete", { method: "POST", body: {
+          confirm: "DELETE",
+          password: hasPassword
+            ? document.getElementById("delete-password").value : undefined,
+          code: has2fa
+            ? document.getElementById("delete-code").value.trim() : undefined,
+        } });
+        me = null; clearSessionToken(); setLoggedInHint(false);
+        try { localStorage.removeItem("sniplink-me"); } catch {}
+        renderNav(); navigate("/");
+        showToast("Your account has been deleted.");
+      } catch (err) {
+        btn.disabled = confirmInput.value !== "DELETE";
+        msg.innerHTML = errorBox(err.message);
+      }
+    });
+}
 
 // ---------- password: create (Google-only) / change ----------
 async function loadPassword() {
@@ -2742,6 +2836,7 @@ async function consumeGoogleSessionFragment() {
     if ((me && me.id) !== before || ["/admin","/dashboard","/create","/tools","/settings","/login"].includes(location.pathname)) route();
   } finally { document.documentElement.classList.remove("booting"); }
 })();
+
 </script>
   <script src="/consent.js?v=20261226r"></script>
 </body>

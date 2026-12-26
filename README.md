@@ -31,6 +31,9 @@ remainder of their paid period.
   so sign-in survives browsers — notably iOS Safari — dropping cookies
 - Optional TOTP two-factor authentication + suspicious-login email alerts
   (see "Account security" below)
+- Settings page: log out, plus delete account (danger zone — type DELETE
+  plus password and/or 2FA code; removes links, bio, custom domains and
+  team memberships; admin accounts cannot self-delete)
 
 **Payments**
 - Stripe Checkout (USD, worldwide cards) and Paystack built in

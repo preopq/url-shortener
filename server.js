@@ -1609,6 +1609,69 @@ const server = http.createServer(async (req, res) => {
         created: !hadPassword, user: publicUser(user) });
     }
 
+    // ----- delete account (danger zone; browser session only) -----
+    if (pathname === "/api/account/delete" && method === "POST") {
+      if (!requireUser()) return;
+      if (req.headers["x-api-key"])
+        return fail(res, 403, "Deleting your account needs a browser session, not an API key.");
+      if (rateLimited("delete-account:" + user.id, 5, 3600000))
+        return fail(res, 429, "Too many delete-account requests. Try again later.");
+      if (user.role === "admin")
+        return fail(res, 403, "Admin accounts can't be deleted here — this protects the platform. Transfer admin access first, or contact support@sniplink.xyz.");
+      const body = await readBody(req).catch(() => ({}));
+      if (String(body.confirm || "") !== "DELETE")
+        return fail(res, 400, "Type DELETE to confirm account deletion.");
+      const byPassword = !!body.password && !!user.passwordHash &&
+        verifyPassword(String(body.password), user.passwordHash);
+      const byCode = !!body.code && !!user.totpEnabled &&
+        verifySecondFactor(user, body.code);
+      if (user.totpEnabled) {
+        if (!byPassword && !byCode)
+          return fail(res, 401, user.passwordHash
+            ? "Enter your password or a valid authenticator / backup code to delete your account."
+            : "Enter a valid authenticator / backup code to delete your account.");
+      } else if (user.passwordHash && !byPassword) {
+        return fail(res, 401, "Your password is incorrect.");
+      }
+      // Goodbye/security email first, fail-open.
+      try {
+        await sendEmail(user.email, "Your SnipLink account was deleted",
+          `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:auto">` +
+          `<h2>Your SnipLink account was deleted</h2>` +
+          `<p>Hi ${escapeHtml(user.name || "there")},</p>` +
+          `<p>Your SnipLink account, links, link-in-bio page and custom domains ` +
+          `have been permanently deleted, as requested in Settings.</p>` +
+          `<p>Time: ${new Date().toUTCString()}</p>` +
+          `<p>If this wasn't you, contact ` +
+          `<a href="mailto:support@sniplink.xyz">support@sniplink.xyz</a> straight away.</p>` +
+          `<p>— SnipLink</p></div>`);
+      } catch { /* fail open */ }
+      // Team cleanup: drop from other owners' teams; detach own members.
+      for (const other of Object.values(db.users)) {
+        if (other.id === user.id) continue;
+        if (other.teamMembers)
+          other.teamMembers = other.teamMembers.filter(
+            (m) => m.userId !== user.id && m.email !== user.email);
+        if (other.teamOf && other.teamOf.ownerId === user.id)
+          other.teamOf = null;
+      }
+      for (const [alias, link] of Object.entries(db.links))
+        if (link.ownerId === user.id) delete db.links[alias];
+      for (const [domain, rec] of Object.entries(db.customDomains))
+        if (rec.ownerId === user.id) delete db.customDomains[domain];
+      for (const [k, s] of Object.entries(db.sessions))
+        if (s.userId === user.id) delete db.sessions[k];
+      for (const [k, r] of Object.entries(db.resets))
+        if (r.userId === user.id) delete db.resets[k];
+      for (const [k, c] of Object.entries(db.twoFactorChallenges))
+        if (c.userId === user.id) delete db.twoFactorChallenges[k];
+      delete db.pendingSignups[user.email];
+      delete db.users[user.id];
+      persist();
+      res.setHeader("Set-Cookie", sessionCookie(req, "", 0));
+      return sendJson(res, 200, { ok: true, deleted: true });
+    }
+
     // ----- account security (2FA; browser session only, not API keys) -----
     if (pathname.startsWith("/api/account/2fa")) {
       if (!requireUser()) return;

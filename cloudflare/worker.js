@@ -1808,6 +1808,78 @@ async function handle(request, env) {
       user: publicUser(user) });
   }
 
+  // ----- delete account (danger zone; browser session only) -----
+  if (pathname === "/api/account/delete" && method === "POST") {
+    const denied = requireUser(); if (denied) return denied;
+    if (request.headers.get("x-api-key"))
+      return fail(403, "Deleting your account needs a browser session, not an API key.");
+    if (rateLimited("delete-account:" + user.id, 5, 3600000))
+      return fail(429, "Too many delete-account requests. Try again later.");
+    if (user.role === "admin")
+      return fail(403, "Admin accounts can't be deleted here — this protects the platform. Transfer admin access first, or contact support@sniplink.xyz.");
+    const body = await readBody(request).catch(() => ({}));
+    if (String(body.confirm || "") !== "DELETE")
+      return fail(400, "Type DELETE to confirm account deletion.");
+    const byPassword = !!body.password && !!user.passwordHash &&
+      (await verifyPassword(String(body.password), user.passwordHash));
+    const byCode = !!body.code && !!user.totpEnabled &&
+      (await verifySecondFactor(user, body.code));
+    if (user.totpEnabled) {
+      if (!byPassword && !byCode)
+        return fail(401, user.passwordHash
+          ? "Enter your password or a valid authenticator / backup code to delete your account."
+          : "Enter a valid authenticator / backup code to delete your account.");
+    } else if (user.passwordHash && !byPassword) {
+      return fail(401, "Your password is incorrect.");
+    }
+    // Goodbye/security email first, fail-open: never block deletion on email.
+    try {
+      await sendEmail(env, user.email, "Your SnipLink account was deleted",
+        `<div style="font-family:system-ui,sans-serif;max-width:520px;margin:auto">` +
+        `<h2>Your SnipLink account was deleted</h2>` +
+        `<p>Hi ${escapeHtml(user.name || "there")},</p>` +
+        `<p>Your SnipLink account, links, link-in-bio page and custom domains ` +
+        `have been permanently deleted, as requested in Settings.</p>` +
+        `<p>Time: ${new Date().toUTCString()}</p>` +
+        `<p>If this wasn't you, contact ` +
+        `<a href="mailto:support@sniplink.xyz">support@sniplink.xyz</a> straight away.</p>` +
+        `<p>— SnipLink</p></div>`);
+    } catch { /* fail open */ }
+    await ensureExtraTables(env);
+    await ensureTwoFactorTable(env);
+    // Team cleanup: drop this user from other owners' teams, and detach
+    // members of this user's own workspace.
+    for (const other of await allUsers(env)) {
+      if (other.id === user.id) continue;
+      let dirty = false;
+      const members = (other.teamMembers || []).filter(
+        (m) => m.userId !== user.id && m.email !== user.email);
+      if (members.length !== (other.teamMembers || []).length) {
+        other.teamMembers = members; dirty = true;
+      }
+      if (other.teamOf && other.teamOf.ownerId === user.id) {
+        other.teamOf = null; dirty = true;
+      }
+      if (dirty) await saveUser(env, other);
+    }
+    await dbPrimary(env).prepare("DELETE FROM links WHERE owner_id = ?")
+      .bind(user.id).run();
+    await dbPrimary(env).prepare("DELETE FROM custom_domains WHERE owner_id = ?")
+      .bind(user.id).run();
+    await dbPrimary(env).prepare("DELETE FROM sessions WHERE user_id = ?")
+      .bind(user.id).run();
+    await dbPrimary(env).prepare("DELETE FROM resets WHERE user_id = ?")
+      .bind(user.id).run();
+    await dbPrimary(env).prepare(
+      "DELETE FROM two_factor_challenges WHERE user_id = ?").bind(user.id).run();
+    await dbPrimary(env).prepare("DELETE FROM pending_signups WHERE email = ?")
+      .bind(user.email).run();
+    await dbPrimary(env).prepare("DELETE FROM users WHERE id = ?")
+      .bind(user.id).run();
+    return json(200, { ok: true, deleted: true },
+      { "Set-Cookie": sessionCookie(url, "", 0) });
+  }
+
   // ----- account security (2FA; browser session only, not API keys) -----
   if (pathname.startsWith("/api/account/2fa")) {
     const denied = requireUser(); if (denied) return denied;
