@@ -484,7 +484,7 @@ function renderNav() {
   if (me) {
     el.innerHTML = `
       <a href="/dashboard">My links</a>
-      <a href="/create">Create</a>
+      <a href="/create">Create Link</a>
       <a href="/tools">Tools</a>
       <a href="/settings">Settings</a>
       ${me.role === "admin" ? '<a href="/admin">Admin</a>' : ""}
@@ -1521,7 +1521,7 @@ async function viewDashboard() {
     <h1 class="page">My links</h1>
     ${planBadge(me.plan)}
   </div>
-  <p class="hint">Your shortened links. Create new ones on the <a href="/create">Create</a> page.</p>
+  <p class="hint">Your shortened links. Create new ones on the <a href="/create">Create Link</a> page.</p>
   <section class="card">
     <div class="row-between"><h2>Your links</h2>
       <span class="actions">
@@ -1545,7 +1545,7 @@ async function viewCreate() {
   const bizTag = biz ? "" : tierBadge("business");
   app.innerHTML = `
   <div class="row-between">
-    <h1 class="page">Create</h1>
+    <h1 class="page">Create Link</h1>
     ${planBadge(me.plan)}
   </div>
   <section class="card">
@@ -2593,7 +2593,7 @@ function route() {
   document.title = path === "/pricing" ? "Pricing — SnipLink"
     : path === "/features" ? "Features — SnipLink"
     : path === "/dashboard" ? "My links — SnipLink"
-    : path === "/create" ? "Create — SnipLink"
+    : path === "/create" ? "Create Link — SnipLink"
     : path === "/tools" ? "Tools — SnipLink"
     : path === "/settings" ? "Settings — SnipLink"
     : path === "/admin" ? "Admin — SnipLink"
@@ -2684,6 +2684,7 @@ async function consumeGoogleSessionFragment() {
     if ((me && me.id) !== before || ["/admin","/dashboard","/create","/tools","/settings","/login"].includes(location.pathname)) route();
   } finally { document.documentElement.classList.remove("booting"); }
 })();
+
 </script>
   <script src="/consent.js?v=20261226r"></script>
 </body>
