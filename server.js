@@ -252,8 +252,19 @@ function lookupSession(token) {
   const user = db.users[session.userId];
   return user ? { user, expiresAt: session.expiresAt } : null;
 }
+// Bearer-token fallback: iOS Safari may drop the session cookie, so the
+// app also stores the session token and sends it as Authorization: Bearer.
+// Same 64-hex token, hashed at rest; cookie auth keeps working as before.
+function bearerToken(req) {
+  const m = /^Bearer\s+(.+)$/i.exec(req.headers.authorization || "");
+  return m ? m[1].trim() : "";
+}
+function sessionTokens(req) {
+  return [...new Set([bearerToken(req),
+    parseCookies(req).sniplink_session || ""].filter(Boolean))];
+}
 function currentUser(req) {
-  // API key (premium) or session cookie
+  // API key (premium), bearer session token, or session cookie
   const apiKey = req.headers["x-api-key"];
   if (apiKey) {
     const keyHash = sha256(String(apiKey));
@@ -262,8 +273,11 @@ function currentUser(req) {
     }
     return null;
   }
-  const found = lookupSession(parseCookies(req).sniplink_session);
-  return found ? found.user : null;
+  for (const token of sessionTokens(req)) {
+    const found = lookupSession(token);
+    if (found) return found.user;
+  }
+  return null;
 }
 
 // ---------- plans: free < pro < business < enterprise ----------
@@ -1367,9 +1381,9 @@ const server = http.createServer(async (req, res) => {
       delete db.pendingSignups[email];
       claimTeamInvites(user);
       await recordLogin(req, user, "signup");
-      createSession(req, res, user.id);
+      const sessionToken = createSession(req, res, user.id);
       persist();
-      return sendJson(res, 201, { user: publicUser(user) });
+      return sendJson(res, 201, { user: publicUser(user), sessionToken });
     }
     if (pathname === "/api/auth/login" && method === "POST") {
       if (rateLimited("login:" + clientIp(req), 20, 900000))
@@ -1387,9 +1401,9 @@ const server = http.createServer(async (req, res) => {
           message: "Enter the 6-digit code from your authenticator app, or a backup code." });
       }
       await recordLogin(req, user, "password");
-      createSession(req, res, user.id);
+      const sessionToken = createSession(req, res, user.id);
       persist();
-      return sendJson(res, 200, { user: publicUser(user) });
+      return sendJson(res, 200, { user: publicUser(user), sessionToken });
     }
     if (pathname === "/api/auth/login/2fa" && method === "POST") {
       if (rateLimited("login2fa:" + clientIp(req), 10, 900000))
@@ -1416,15 +1430,15 @@ const server = http.createServer(async (req, res) => {
       delete db.twoFactorChallenges[key];
       claimTeamInvites(user);
       await recordLogin(req, user, challenge.method + "+2fa");
-      createSession(req, res, user.id);
+      const sessionToken = createSession(req, res, user.id);
       persist();
-      return sendJson(res, 200, { user: publicUser(user),
+      return sendJson(res, 200, { user: publicUser(user), sessionToken,
         backupCodesRemaining: backupCodesRemaining(user) });
     }
 
     if (pathname === "/api/auth/logout" && method === "POST") {
-      const token = parseCookies(req).sniplink_session;
-      if (token) delete db.sessions[sha256(token)];
+      for (const token of sessionTokens(req))
+        delete db.sessions[sha256(token)];
       res.setHeader("Set-Cookie", sessionCookie(req, "", 0));
       persist();
       return sendJson(res, 200, { ok: true });
@@ -1444,19 +1458,26 @@ const server = http.createServer(async (req, res) => {
       db.sessions[sha256(token)].expiresAt = now() + SESSION_DAYS * 86400000;
       res.setHeader("Set-Cookie", sessionCookie(req, token, SESSION_DAYS));
       persist();
-      return sendJson(res, 200, { user: publicUser(found.user) });
+      return sendJson(res, 200,
+        { user: publicUser(found.user), sessionToken: token });
     }
 
     if (pathname === "/api/me" && method === "GET") {
       const user = currentUser(req);
       if (user) claimTeamInvites(user);
+      let sessionToken;
       if (user && !user.banned && !req.headers["x-api-key"]) {
         const token = parseCookies(req).sniplink_session;
-        const found = lookupSession(token);
-        if (found) res.setHeader("Set-Cookie", sessionCookie(req, token,
-          (found.expiresAt - now()) / 86400000));
+        const found = token ? lookupSession(token) : null;
+        if (found) {
+          res.setHeader("Set-Cookie", sessionCookie(req, token,
+            (found.expiresAt - now()) / 86400000));
+          // Bootstrap the bearer fallback for existing cookie sessions.
+          sessionToken = token;
+        }
       }
-      return sendJson(res, 200, { user: publicUser(user) });
+      return sendJson(res, 200, { user: publicUser(user),
+        ...(sessionToken ? { sessionToken } : {}) });
     }
 
     if (pathname === "/api/auth/forgot" && method === "POST") {

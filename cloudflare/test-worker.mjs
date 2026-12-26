@@ -518,6 +518,7 @@ assert.equal(r.json.pro.prices.monthly.usd, 7);
     { body: { email: "mate@example.com", password: "password123" },
       headers: { "cf-connecting-ip": "203.0.113.13" } });
   assert.equal(r.status, 200); assert.ok(r.json.user);
+  assert.match(r.json.sessionToken, /^[a-f0-9]{64}$/);
   assert.equal(r.json.requires2fa, undefined); ok("login normal after 2fa off");
 
   // Google fragment-session exchange (iOS Safari cookie persistence):
@@ -532,6 +533,7 @@ assert.equal(r.json.pro.prices.monthly.usd, 7);
   r = await call("POST", "/api/auth/session", { body: { token: sessionToken } });
   assert.equal(r.status, 200);
   assert.equal(r.json.user.email, "mate@example.com");
+  assert.equal(r.json.sessionToken, sessionToken);
   const exchanged = r.headers.get("set-cookie") || "";
   assert.ok(exchanged.includes(`sniplink_session=${sessionToken}`));
   assert.match(exchanged, /HttpOnly; Path=\/; SameSite=Lax; Max-Age=2592000; Secure/);
@@ -539,7 +541,26 @@ assert.equal(r.json.pro.prices.monthly.usd, 7);
   r = await call("GET", "/api/me");
   assert.equal(r.json.user.email, "mate@example.com");
   assert.match(r.headers.get("set-cookie") || "", /sniplink_session=/);
+  assert.equal(r.json.sessionToken, sessionToken);
   ok("/api/me refreshes session cookie");
+  // Bearer-token fallback (no cookie at all, as when Safari drops it)
+  cookie = "";
+  r = await call("GET", "/api/me",
+    { headers: { Authorization: `Bearer ${sessionToken}` } });
+  assert.equal(r.json.user.email, "mate@example.com");
+  assert.ok(!(r.headers.get("set-cookie") || "").includes("sniplink_session="),
+    "no cookie refresh on bearer-only request");
+  ok("/api/me works with bearer token, no cookie");
+  r = await call("GET", "/api/me",
+    { headers: { Authorization: `Bearer ${"0".repeat(64)}` } });
+  assert.equal(r.json.user, null); ok("invalid bearer token rejected");
+  r = await call("POST", "/api/auth/logout",
+    { headers: { Authorization: `Bearer ${sessionToken}` } });
+  assert.equal(r.status, 200); ok("logout via bearer token");
+  r = await call("GET", "/api/me",
+    { headers: { Authorization: `Bearer ${sessionToken}` } });
+  assert.equal(r.json.user, null);
+  ok("bearer logout invalidates session");
   assert.ok(env.DB.sessionModes.length > 0);
   assert.ok(env.DB.sessionModes.every((m) => m === "first-primary"));
   ok("all D1 queries pinned to primary (no replica flicker)");

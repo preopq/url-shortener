@@ -25,14 +25,33 @@ document.addEventListener("click", (e) => {
 });
 window.addEventListener("popstate", () => route());
 
+// Bearer-token fallback: iOS Safari may drop the session cookie, so the
+// session token is also kept in localStorage and sent as
+// Authorization: Bearer on every API call (cookie still sent too).
+const SESSION_TOKEN_KEY = "sniplink-session-token";
+function getSessionToken() {
+  try { return localStorage.getItem(SESSION_TOKEN_KEY) || ""; }
+  catch { return ""; }
+}
+function storeSessionToken(token) {
+  if (!/^[a-f0-9]{64}$/i.test(String(token || ""))) return;
+  try { localStorage.setItem(SESSION_TOKEN_KEY, token); } catch {}
+}
+function clearSessionToken() {
+  try { localStorage.removeItem(SESSION_TOKEN_KEY); } catch {}
+}
 async function api(path, options = {}) {
+  const token = getSessionToken();
   const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
     credentials: "same-origin",
     ...options,
+    headers: { "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options.headers || {}) },
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
+  if (data && data.sessionToken) storeSessionToken(data.sessionToken);
   if (!res.ok) {
     const err = new Error(data.error || `Request failed (${res.status})`);
     err.status = res.status;
@@ -73,13 +92,14 @@ async function loadMe() {
   // A lagging read replica can briefly report logged-out right after
   // sign-in/reload. If we were logged in before, retry before flipping
   // the nav to logged-out (prevents the flicker).
-  if (!me && hasLoggedInHint()) {
+  if (!me && (hasLoggedInHint() || getSessionToken())) {
     for (const delay of [400, 900]) {
       await new Promise((r) => setTimeout(r, delay));
       me = await fetchMe();
       if (me) break;
     }
   }
+  if (!me) clearSessionToken(); // session gone/expired: drop stale token
   setLoggedInHint(!!me);
   renderNav();
 }
@@ -95,7 +115,8 @@ function renderNav() {
     document.getElementById("nav-logout").addEventListener("click", async (e) => {
       e.preventDefault();
       await api("/api/auth/logout", { method: "POST" }).catch(() => {});
-      me = null; setLoggedInHint(false); renderNav(); navigate("/");
+      me = null; clearSessionToken(); setLoggedInHint(false);
+      renderNav(); navigate("/");
     });
   } else {
     el.innerHTML = `<a href="/login">Log in</a>
@@ -554,9 +575,10 @@ function viewSignup() {
     const btn = document.getElementById("verify-btn");
     btn.disabled = true; btn.textContent = "Verifying…";
     try {
-      const { user } = await api("/api/auth/register/verify", { method: "POST", body: {
+      const data = await api("/api/auth/register/verify", { method: "POST", body: {
         email: pendingEmail, code: document.getElementById("code").value.trim() } });
-      me = user; renderNav(); navigate("/dashboard");
+      storeSessionToken(data.sessionToken);
+      me = data.user; renderNav(); navigate("/dashboard");
     } catch (err) {
       document.getElementById("verify-error").innerHTML = errorBox(err.message);
       btn.disabled = false; btn.textContent = "Verify & create account";
@@ -628,6 +650,7 @@ function viewLogin(params) {
         email: document.getElementById("email").value,
         password: document.getElementById("password").value } });
       if (data.requires2fa) { showTwoFactor(data.challenge); return; }
+      storeSessionToken(data.sessionToken);
       me = data.user; renderNav();
       navigate(me.role === "admin" ? "/admin" : "/dashboard");
     } catch (err) {
@@ -639,10 +662,11 @@ function viewLogin(params) {
     const btn = document.getElementById("twofa-btn");
     btn.disabled = true; btn.textContent = "Verifying…";
     try {
-      const { user } = await api("/api/auth/login/2fa", { method: "POST", body: {
+      const data = await api("/api/auth/login/2fa", { method: "POST", body: {
         challenge, code: document.getElementById("twofa-code").value.trim() } });
-      me = user; renderNav();
-      navigate(user.role === "admin" ? "/admin" : "/dashboard");
+      storeSessionToken(data.sessionToken);
+      me = data.user; renderNav();
+      navigate(data.user.role === "admin" ? "/admin" : "/dashboard");
     } catch (err) {
       document.getElementById("twofa-error").innerHTML = errorBox(err.message);
       btn.disabled = false; btn.textContent = "Verify & log in";
@@ -2181,7 +2205,8 @@ window.addEventListener("hashchange", route);
 // discard the session cookie set on the cross-site redirect chain. The
 // fragment is never sent to the server; strip it from the URL immediately,
 // then exchange the token same-origin so the cookie is re-set on a fetch
-// response, which Safari persists.
+// response, which Safari persists. The token is also stored for
+// Authorization: Bearer fallback if the cookie is dropped again.
 async function consumeGoogleSessionFragment() {
   if (!location.hash.startsWith("#session=")) return false;
   const params = new URLSearchParams(location.hash.slice(1));
@@ -2189,6 +2214,7 @@ async function consumeGoogleSessionFragment() {
   const nextParam = params.get("next") || "";
   const next = (nextParam === "/admin" || nextParam === "/dashboard")
     ? nextParam : "/dashboard";
+  storeSessionToken(token); // bearer fallback even if cookie is dropped
   history.replaceState(null, "", "/login?google=1");
   app.innerHTML = `<section class="card narrow" style="text-align:center">
     <h1 class="page">Signing you in…</h1>
@@ -2197,12 +2223,14 @@ async function consumeGoogleSessionFragment() {
   try {
     const data = await api("/api/auth/session",
       { method: "POST", body: { token } });
+    storeSessionToken(data.sessionToken || token);
     me = data.user;
     renderNav();
     history.replaceState(null, "", next);
     route();
   } catch {
-    await loadMe();
+    await loadMe(); // bearer token may still authenticate via /api/me
+    if (me) { history.replaceState(null, "", next); route(); return true; }
     history.replaceState(null, "", "/login");
     route();
     const slot = document.getElementById("form-error");

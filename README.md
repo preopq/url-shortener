@@ -25,7 +25,10 @@ remainder of their paid period.
 
 **Accounts**
 - Sign up, log in, log out, forgot-password with emailed reset link
-- Passwords hashed with scrypt (Node) / PBKDF2 (Worker), sessions in httpOnly cookies
+- Passwords hashed with scrypt (Node) / PBKDF2 (Worker), sessions in httpOnly
+  cookies with an `Authorization: Bearer <sessionToken>` fallback (the app
+  stores the token in localStorage; auth endpoints return `sessionToken`)
+  so sign-in survives browsers — notably iOS Safari — dropping cookies
 - Optional TOTP two-factor authentication + suspicious-login email alerts
   (see "Account security" below)
 
@@ -97,12 +100,19 @@ existing users keep their links. The OAuth callback redirects to
 the server) and the app exchanges the token via `POST /api/auth/session`
 same-origin to re-set the session cookie — this keeps sign-in working on
 iOS Safari, which may discard cookies set on the cross-site redirect chain.
-`GET /api/me` also refreshes the session cookie on each load.
+`GET /api/me` also refreshes the session cookie on each load. As a further
+fallback, password login, sign-up verification, 2FA login and
+`POST /api/auth/session` return `sessionToken` in JSON; the app stores it
+in localStorage (`sniplink-session-token`) and sends
+`Authorization: Bearer <token>` on API calls, so authentication does not
+depend solely on cookies. Logout deletes the session presented by cookie
+and/or bearer token and clears the stored token.
 
 ## API
 
 ```bash
-# Register / login (session cookie)
+# Register / login (session cookie; response also returns sessionToken
+# for Authorization: Bearer fallback)
 curl -X POST localhost:3000/api/auth/register -H 'Content-Type: application/json' \
   -d '{"name":"Ada","email":"ada@example.com","password":"password123"}'
 

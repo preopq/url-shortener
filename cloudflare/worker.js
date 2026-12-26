@@ -336,6 +336,17 @@ async function lookupSession(env, token) {
   const user = await getUserById(env, session.user_id);
   return user ? { user, expiresAt: session.expires_at } : null;
 }
+// Bearer-token fallback: iOS Safari may drop the session cookie, so the
+// app also stores the session token and sends it as Authorization: Bearer.
+// Same 64-hex token, hashed at rest; cookie auth keeps working as before.
+function bearerToken(request) {
+  const m = /^Bearer\s+(.+)$/i.exec(request.headers.get("authorization") || "");
+  return m ? m[1].trim() : "";
+}
+function sessionTokens(request) {
+  return [...new Set([bearerToken(request),
+    parseCookies(request).sniplink_session || ""].filter(Boolean))];
+}
 async function currentUser(env, request) {
   const apiKey = request.headers.get("x-api-key");
   if (apiKey) {
@@ -344,8 +355,11 @@ async function currentUser(env, request) {
       if ((user.apiKeys || []).some((k) => k.hash === keyHash)) return user;
     return null;
   }
-  const found = await lookupSession(env, parseCookies(request).sniplink_session);
-  return found ? found.user : null;
+  for (const token of sessionTokens(request)) {
+    const found = await lookupSession(env, token);
+    if (found) return found.user;
+  }
+  return null;
 }
 // ---------- plans: free < pro < business < enterprise ----------
 const PLAN_RANK = { free: 0, pro: 1, business: 2, enterprise: 3 };
@@ -1541,8 +1555,9 @@ async function handle(request, env) {
     await claimTeamInvites(env, user);
     await recordLogin(env, request, url, user, "signup");
     await saveUser(env, user);
-    const { cookie } = await createSession(env, url, user.id);
-    return json(201, { user: publicUser(user) }, { "Set-Cookie": cookie });
+    const { token, cookie } = await createSession(env, url, user.id);
+    return json(201, { user: publicUser(user), sessionToken: token },
+      { "Set-Cookie": cookie });
   }
   if (pathname === "/api/auth/login" && method === "POST") {
     if (rateLimited("login:" + clientIp(request), 20, 900000))
@@ -1560,8 +1575,9 @@ async function handle(request, env) {
     }
     await recordLogin(env, request, url, user, "password");
     await saveUser(env, user);
-    const { cookie } = await createSession(env, url, user.id);
-    return json(200, { user: publicUser(user) }, { "Set-Cookie": cookie });
+    const { token, cookie } = await createSession(env, url, user.id);
+    return json(200, { user: publicUser(user), sessionToken: token },
+      { "Set-Cookie": cookie });
   }
   if (pathname === "/api/auth/login/2fa" && method === "POST") {
     if (rateLimited("login2fa:" + clientIp(request), 10, 900000))
@@ -1605,15 +1621,15 @@ async function handle(request, env) {
     await claimTeamInvites(env, user);
     await recordLogin(env, request, url, user, challenge.method + "+2fa");
     await saveUser(env, user);
-    const { cookie } = await createSession(env, url, user.id);
-    return json(200, { user: publicUser(user),
+    const { token, cookie } = await createSession(env, url, user.id);
+    return json(200, { user: publicUser(user), sessionToken: token,
       backupCodesRemaining: backupCodesRemaining(user) },
       { "Set-Cookie": cookie });
   }
   if (pathname === "/api/auth/logout" && method === "POST") {
-    const token = parseCookies(request).sniplink_session;
-    if (token) await dbPrimary(env).prepare("DELETE FROM sessions WHERE token_hash = ?")
-      .bind(await sha256(token)).run();
+    for (const token of sessionTokens(request))
+      await dbPrimary(env).prepare("DELETE FROM sessions WHERE token_hash = ?")
+        .bind(await sha256(token)).run();
     return json(200, { ok: true }, { "Set-Cookie": sessionCookie(url, "", 0) });
   }
   if (pathname === "/api/auth/session" && method === "POST") {
@@ -1631,7 +1647,7 @@ async function handle(request, env) {
     await dbPrimary(env).prepare(
       "UPDATE sessions SET expires_at = ? WHERE token_hash = ?")
       .bind(now() + SESSION_DAYS * 86400000, await sha256(token)).run();
-    return json(200, { user: publicUser(found.user) },
+    return json(200, { user: publicUser(found.user), sessionToken: token },
       { "Set-Cookie": sessionCookie(url, token, SESSION_DAYS) });
   }
   if (pathname === "/api/me" && method === "GET") {
@@ -1639,14 +1655,19 @@ async function handle(request, env) {
     if (me) await claimTeamInvites(env, me);
     // Re-set the session cookie on a same-origin response so Safari keeps
     // it (sliding persistence); lifetime matches the stored session expiry.
-    let headers;
+    let headers, sessionToken;
     if (me && !me.banned && !request.headers.get("x-api-key")) {
       const token = parseCookies(request).sniplink_session;
-      const found = await lookupSession(env, token);
-      if (found) headers = { "Set-Cookie": sessionCookie(url, token,
-        (found.expiresAt - now()) / 86400000) };
+      const found = token ? await lookupSession(env, token) : null;
+      if (found) {
+        headers = { "Set-Cookie": sessionCookie(url, token,
+          (found.expiresAt - now()) / 86400000) };
+        // Bootstrap the bearer fallback for existing cookie sessions.
+        sessionToken = token;
+      }
     }
-    return json(200, { user: publicUser(me) }, headers);
+    return json(200, { user: publicUser(me),
+      ...(sessionToken ? { sessionToken } : {}) }, headers);
   }
   if (pathname === "/api/auth/forgot" && method === "POST") {
     if (rateLimited("forgot:" + clientIp(request), 10, 3600000))

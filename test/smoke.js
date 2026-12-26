@@ -476,6 +476,7 @@ assert.match(checkout.json.error, /not configured/);
       { "X-Forwarded-For": "203.0.113.23" });
     assert.equal(plainLogin.status, 200);
     assert.ok(plainLogin.json.user);
+    assert.match(plainLogin.json.sessionToken, /^[a-f0-9]{64}$/);
     assert.equal(plainLogin.json.requires2fa, undefined);
 
     // Google fragment-session exchange (iOS Safari cookie persistence)
@@ -491,6 +492,7 @@ assert.match(checkout.json.error, /not configured/);
       { token: sessionToken });
     assert.equal(sess.status, 200);
     assert.equal(sess.json.user.email, "free2@example.com");
+    assert.equal(sess.json.sessionToken, sessionToken);
     const exchanged = sess.headers.get("set-cookie") || "";
     assert.ok(exchanged.includes(`sniplink_session=${sessionToken}`));
     assert.match(exchanged, /HttpOnly; Path=\/; SameSite=Lax; Max-Age=2592000/);
@@ -498,6 +500,25 @@ assert.match(checkout.json.error, /not configured/);
     const meAfter = await call(base, "GET", "/api/me");
     assert.equal(meAfter.json.user.email, "free2@example.com");
     assert.match(meAfter.headers.get("set-cookie") || "", /sniplink_session=/);
+    assert.equal(meAfter.json.sessionToken, sessionToken);
+    // Bearer-token fallback (no cookie at all, as when Safari drops it)
+    cookie = "";
+    let bearerMe = await call(base, "GET", "/api/me", null,
+      { Authorization: `Bearer ${sessionToken}` });
+    assert.equal(bearerMe.json.user.email, "free2@example.com");
+    assert.ok(!(bearerMe.headers.get("set-cookie") || "")
+      .includes("sniplink_session="),
+      "no cookie refresh on bearer-only request");
+    bearerMe = await call(base, "GET", "/api/me", null,
+      { Authorization: `Bearer ${"0".repeat(64)}` });
+    assert.equal(bearerMe.json.user, null);
+    const bearerLogout = await call(base, "POST", "/api/auth/logout", null,
+      { Authorization: `Bearer ${sessionToken}` });
+    assert.equal(bearerLogout.status, 200);
+    cookie = "";
+    bearerMe = await call(base, "GET", "/api/me", null,
+      { Authorization: `Bearer ${sessionToken}` });
+    assert.equal(bearerMe.json.user, null);
 
     console.log("All smoke tests passed ✓");
   } finally {
