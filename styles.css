@@ -287,4 +287,4 @@ details summary::-webkit-details-marker{display:none}
   .range-btn{flex:1;padding:8px 6px}
 }
 
-html.booting #app,html.booting #nav-auth{visibility:hidden}
+html.booting #app,html.booting #nav-auth{visibility:hidden}html.booting body::after{content:"Loading SnipLink…";display:block;text-align:center;padding:3rem 1rem;font-weight:700;color:#1b4f72}
