@@ -5,7 +5,10 @@
   --error:#b3261e; --ok:#177245; --gold:#b8860b;
 }
 *{box-sizing:border-box}
-body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+/* Solid opaque page background: stops Safari showing the previous page
+   through during reload transitions (overlapping-text flash). */
+html{background:#e8f3f8;color-scheme:light}
+body{margin:0;background-color:#e8f3f8;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   color:var(--ink);background:linear-gradient(160deg,#dff2fa 0%,var(--carton-light) 100%);
   min-height:100vh;display:flex;flex-direction:column}
 a{color:var(--sky-dark)}

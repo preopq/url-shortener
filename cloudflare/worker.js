@@ -85,80 +85,88 @@ function cfg(env) {
 }
 
 // ---------- D1 store (JSON in `data` columns) ----------
+// D1 read replicas are eventually consistent: a session/user row just
+// written to the primary may be missing on a lagging replica, which made
+// /api/me intermittently return logged-out right after sign-in/reload.
+// Pin every query to the primary via the D1 Sessions API.
+const dbPrimary = (env) =>
+  (env.DB && typeof env.DB.withSession === "function")
+    ? env.DB.withSession("first-primary") : env.DB;
+
 const parseRow = (row) => (row ? JSON.parse(row.data) : null);
 async function getUserById(env, userId) {
   if (!userId) return null;
-  return parseRow(await env.DB.prepare(
+  return parseRow(await dbPrimary(env).prepare(
     "SELECT data FROM users WHERE id = ?").bind(userId).first());
 }
 async function getUserByEmail(env, email) {
   const e = String(email || "").trim().toLowerCase();
-  return parseRow(await env.DB.prepare(
+  return parseRow(await dbPrimary(env).prepare(
     "SELECT data FROM users WHERE email = ?").bind(e).first());
 }
 async function allUsers(env) {
-  const { results } = await env.DB.prepare("SELECT data FROM users").all();
+  const { results } = await dbPrimary(env).prepare("SELECT data FROM users").all();
   return results.map(parseRow);
 }
 async function saveUser(env, user) {
-  await env.DB.prepare("INSERT OR REPLACE INTO users (id, email, data) VALUES (?, ?, ?)")
+  await dbPrimary(env).prepare("INSERT OR REPLACE INTO users (id, email, data) VALUES (?, ?, ?)")
     .bind(user.id, user.email, JSON.stringify(user)).run();
 }
 async function getLink(env, alias) {
-  return parseRow(await env.DB.prepare(
+  return parseRow(await dbPrimary(env).prepare(
     "SELECT data FROM links WHERE alias = ?").bind(alias).first());
 }
 async function allLinks(env) {
-  const { results } = await env.DB.prepare("SELECT data FROM links").all();
+  const { results } = await dbPrimary(env).prepare("SELECT data FROM links").all();
   return results.map(parseRow);
 }
 async function saveLink(env, link) {
-  await env.DB.prepare(
+  await dbPrimary(env).prepare(
     "INSERT OR REPLACE INTO links (alias, owner_id, data) VALUES (?, ?, ?)")
     .bind(link.alias, link.ownerId || null, JSON.stringify(link)).run();
 }
 async function deleteLink(env, alias) {
-  await env.DB.prepare("DELETE FROM links WHERE alias = ?").bind(alias).run();
+  await dbPrimary(env).prepare("DELETE FROM links WHERE alias = ?").bind(alias).run();
 }
 async function ensureExtraTables(env) {
-  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS abuse_reports (
+  await dbPrimary(env).prepare(`CREATE TABLE IF NOT EXISTS abuse_reports (
     id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at INTEGER NOT NULL)`).run();
-  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS custom_domains (
+  await dbPrimary(env).prepare(`CREATE TABLE IF NOT EXISTS custom_domains (
     domain TEXT PRIMARY KEY, owner_id TEXT, data TEXT NOT NULL)`).run();
 }
 async function allAbuseReports(env) {
   await ensureExtraTables(env);
-  const { results } = await env.DB.prepare("SELECT data FROM abuse_reports").all();
+  const { results } = await dbPrimary(env).prepare("SELECT data FROM abuse_reports").all();
   return results.map(parseRow).sort((a, b) => b.createdAt - a.createdAt);
 }
 async function saveAbuseReport(env, report) {
   await ensureExtraTables(env);
-  await env.DB.prepare("INSERT OR REPLACE INTO abuse_reports (id, data, created_at) VALUES (?, ?, ?)")
+  await dbPrimary(env).prepare("INSERT OR REPLACE INTO abuse_reports (id, data, created_at) VALUES (?, ?, ?)")
     .bind(report.id, JSON.stringify(report), report.createdAt).run();
 }
 async function allCustomDomains(env) {
   await ensureExtraTables(env);
-  const { results } = await env.DB.prepare("SELECT data FROM custom_domains").all();
+  const { results } = await dbPrimary(env).prepare("SELECT data FROM custom_domains").all();
   return results.map(parseRow);
 }
 async function getCustomDomain(env, domain) {
   await ensureExtraTables(env);
-  return parseRow(await env.DB.prepare(
+  return parseRow(await dbPrimary(env).prepare(
     "SELECT data FROM custom_domains WHERE domain = ?")
     .bind(String(domain || "").toLowerCase()).first());
 }
 async function saveCustomDomain(env, rec) {
   await ensureExtraTables(env);
-  await env.DB.prepare("INSERT OR REPLACE INTO custom_domains (domain, owner_id, data) VALUES (?, ?, ?)")
+  await dbPrimary(env).prepare("INSERT OR REPLACE INTO custom_domains (domain, owner_id, data) VALUES (?, ?, ?)")
     .bind(rec.domain, rec.ownerId, JSON.stringify(rec)).run();
 }
 async function deleteCustomDomain(env, domain) {
   await ensureExtraTables(env);
-  await env.DB.prepare("DELETE FROM custom_domains WHERE domain = ?")
+  await dbPrimary(env).prepare("DELETE FROM custom_domains WHERE domain = ?")
     .bind(String(domain || "").toLowerCase()).run();
 }
 async function allPayments(env) {
-  const { results } = await env.DB.prepare("SELECT data FROM payments").all();
+  const { results } = await dbPrimary(env).prepare("SELECT data FROM payments").all();
   return results.map(parseRow).sort((a, b) => a.at - b.at);
 }
 
@@ -314,14 +322,14 @@ function sessionCookie(url, token, maxAgeDays) {
 }
 async function createSession(env, url, userId) {
   const token = randomHex(32);
-  await env.DB.prepare(
+  await dbPrimary(env).prepare(
     "INSERT OR REPLACE INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
     .bind(await sha256(token), userId, now() + SESSION_DAYS * 86400000).run();
   return { token, cookie: sessionCookie(url, token, SESSION_DAYS) };
 }
 async function lookupSession(env, token) {
   if (!/^[a-f0-9]{64}$/i.test(String(token || ""))) return null;
-  const session = await env.DB.prepare(
+  const session = await dbPrimary(env).prepare(
     "SELECT user_id, expires_at FROM sessions WHERE token_hash = ?")
     .bind(await sha256(token)).first();
   if (!session || session.expires_at < now()) return null;
@@ -789,7 +797,7 @@ function twoFactorStatus(user) {
       firstSeen: k.firstSeen, lastSeen: k.lastSeen })) };
 }
 async function ensureTwoFactorTable(env) {
-  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS two_factor_challenges (
+  await dbPrimary(env).prepare(`CREATE TABLE IF NOT EXISTS two_factor_challenges (
     token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL,
     data TEXT NOT NULL, expires_at INTEGER NOT NULL)`).run();
 }
@@ -797,7 +805,7 @@ async function createTwoFactorChallenge(env, user, method) {
   await ensureTwoFactorTable(env);
   const token = randomHex(32);
   const data = { userId: user.id, method, attempts: 0, createdAt: now() };
-  await env.DB.prepare("INSERT OR REPLACE INTO two_factor_challenges (token_hash, user_id, data, expires_at) VALUES (?, ?, ?, ?)")
+  await dbPrimary(env).prepare("INSERT OR REPLACE INTO two_factor_challenges (token_hash, user_id, data, expires_at) VALUES (?, ?, ?, ?)")
     .bind(await sha256(token), user.id, JSON.stringify(data),
       now() + 5 * 60000).run();
   return token;
@@ -915,7 +923,7 @@ async function activatePlan(env, user, tier, period, provider, reference) {
     plan: tier, tier, period, provider, reference, at: now(),
     amount: price.usd, currency: "USD" };
   await saveUser(env, user);
-  await env.DB.prepare(
+  await dbPrimary(env).prepare(
     "INSERT OR REPLACE INTO payments (id, data, created_at) VALUES (?, ?, ?)")
     .bind(payment.id, JSON.stringify(payment), payment.at).run();
   return payment;
@@ -1456,12 +1464,12 @@ async function handle(request, env) {
       return fail(400, "Password must be at least 8 characters.");
     if (await getUserByEmail(env, email))
       return fail(409, "An account with this email already exists. Log in instead.");
-    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS pending_signups (
+    await dbPrimary(env).prepare(`CREATE TABLE IF NOT EXISTS pending_signups (
       email TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL)`).run();
     const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
     const pending = { name, email, passwordHash: await hashPassword(String(body.password)),
       codeHash: await sha256(email + ":" + code), attempts: 0, createdAt: now() };
-    await env.DB.prepare("INSERT OR REPLACE INTO pending_signups (email, data, expires_at) VALUES (?, ?, ?)")
+    await dbPrimary(env).prepare("INSERT OR REPLACE INTO pending_signups (email, data, expires_at) VALUES (?, ?, ?)")
       .bind(email, JSON.stringify(pending), now() + 15 * 60000).run();
     const sent = await sendEmail(env, email, "Your SnipLink verification code",
       `<div style="font-family:system-ui,sans-serif;max-width:480px;margin:auto">` +
@@ -1471,7 +1479,7 @@ async function handle(request, env) {
       `<p>Enter it on the sign-up page to create your account. It expires in 15 minutes.</p>` +
       `<p>If you didn't request this, ignore this email.</p></div>`);
     if (!sent && env.ALLOW_DEV_VERIFICATION_CODE !== "1") {
-      await env.DB.prepare("DELETE FROM pending_signups WHERE email = ?").bind(email).run();
+      await dbPrimary(env).prepare("DELETE FROM pending_signups WHERE email = ?").bind(email).run();
       return fail(502, "We couldn't send the verification email. Please try again shortly.");
     }
     return json(200, { ok: true, verificationRequired: true, email,
@@ -1483,13 +1491,13 @@ async function handle(request, env) {
       return fail(429, "Too many code requests. Try again later.");
     const body = await readBody(request);
     const email = String(body.email || "").trim().toLowerCase();
-    const row = await env.DB.prepare("SELECT data, expires_at FROM pending_signups WHERE email = ?")
+    const row = await dbPrimary(env).prepare("SELECT data, expires_at FROM pending_signups WHERE email = ?")
       .bind(email).first().catch(() => null);
     if (!row) return fail(400, "No pending sign-up for this email. Start again.");
     const pending = JSON.parse(row.data);
     const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
     pending.codeHash = await sha256(email + ":" + code); pending.attempts = 0;
-    await env.DB.prepare("UPDATE pending_signups SET data = ?, expires_at = ? WHERE email = ?")
+    await dbPrimary(env).prepare("UPDATE pending_signups SET data = ?, expires_at = ? WHERE email = ?")
       .bind(JSON.stringify(pending), now() + 15 * 60000, email).run();
     const sent = await sendEmail(env, email, "Your SnipLink verification code",
       `<div style="font-family:system-ui,sans-serif;max-width:480px;margin:auto">` +
@@ -1505,18 +1513,18 @@ async function handle(request, env) {
     const body = await readBody(request);
     const email = String(body.email || "").trim().toLowerCase();
     const code = String(body.code || "").trim();
-    const row = await env.DB.prepare("SELECT data, expires_at FROM pending_signups WHERE email = ?")
+    const row = await dbPrimary(env).prepare("SELECT data, expires_at FROM pending_signups WHERE email = ?")
       .bind(email).first().catch(() => null);
     if (!row || row.expires_at < now())
       return fail(400, "This code has expired. Request a new one.");
     const pending = JSON.parse(row.data);
     if (pending.attempts >= 5) {
-      await env.DB.prepare("DELETE FROM pending_signups WHERE email = ?").bind(email).run();
+      await dbPrimary(env).prepare("DELETE FROM pending_signups WHERE email = ?").bind(email).run();
       return fail(429, "Too many wrong codes. Start sign-up again.");
     }
     if (!timingSafeEqualStr(await sha256(email + ":" + code), pending.codeHash)) {
       pending.attempts++;
-      await env.DB.prepare("UPDATE pending_signups SET data = ? WHERE email = ?")
+      await dbPrimary(env).prepare("UPDATE pending_signups SET data = ? WHERE email = ?")
         .bind(JSON.stringify(pending), email).run();
       return fail(400, "Incorrect code. Check your email and try again.");
     }
@@ -1529,7 +1537,7 @@ async function handle(request, env) {
       plan: isAdmin ? "business" : "free", planExpiresAt: null,
       banned: false, apiKeys: [], createdAt: now() };
     await saveUser(env, user);
-    await env.DB.prepare("DELETE FROM pending_signups WHERE email = ?").bind(email).run();
+    await dbPrimary(env).prepare("DELETE FROM pending_signups WHERE email = ?").bind(email).run();
     await claimTeamInvites(env, user);
     await recordLogin(env, request, url, user, "signup");
     await saveUser(env, user);
@@ -1561,11 +1569,11 @@ async function handle(request, env) {
     const body = await readBody(request);
     await ensureTwoFactorTable(env);
     const tokenHash = await sha256(String(body.challenge || ""));
-    const row = await env.DB.prepare(
+    const row = await dbPrimary(env).prepare(
       "SELECT user_id, data, expires_at FROM two_factor_challenges WHERE token_hash = ?")
       .bind(tokenHash).first();
     if (!row || row.expires_at < now()) {
-      if (row) await env.DB.prepare(
+      if (row) await dbPrimary(env).prepare(
         "DELETE FROM two_factor_challenges WHERE token_hash = ?")
         .bind(tokenHash).run();
       return fail(401, "This sign-in attempt has expired. Log in again.");
@@ -1573,7 +1581,7 @@ async function handle(request, env) {
     const challenge = JSON.parse(row.data);
     const user = await getUserById(env, row.user_id);
     if (!user || !user.totpEnabled) {
-      await env.DB.prepare(
+      await dbPrimary(env).prepare(
         "DELETE FROM two_factor_challenges WHERE token_hash = ?")
         .bind(tokenHash).run();
       return fail(401, "This sign-in attempt is no longer valid. Log in again.");
@@ -1582,16 +1590,16 @@ async function handle(request, env) {
     if (!(await verifySecondFactor(user, body.code))) {
       challenge.attempts++;
       if (challenge.attempts >= 5)
-        await env.DB.prepare(
+        await dbPrimary(env).prepare(
           "DELETE FROM two_factor_challenges WHERE token_hash = ?")
           .bind(tokenHash).run();
       else
-        await env.DB.prepare(
+        await dbPrimary(env).prepare(
           "UPDATE two_factor_challenges SET data = ? WHERE token_hash = ?")
           .bind(JSON.stringify(challenge), tokenHash).run();
       return fail(401, "Incorrect code. Check your authenticator app and try again.");
     }
-    await env.DB.prepare(
+    await dbPrimary(env).prepare(
       "DELETE FROM two_factor_challenges WHERE token_hash = ?")
       .bind(tokenHash).run();
     await claimTeamInvites(env, user);
@@ -1604,7 +1612,7 @@ async function handle(request, env) {
   }
   if (pathname === "/api/auth/logout" && method === "POST") {
     const token = parseCookies(request).sniplink_session;
-    if (token) await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?")
+    if (token) await dbPrimary(env).prepare("DELETE FROM sessions WHERE token_hash = ?")
       .bind(await sha256(token)).run();
     return json(200, { ok: true }, { "Set-Cookie": sessionCookie(url, "", 0) });
   }
@@ -1620,7 +1628,7 @@ async function handle(request, env) {
     if (!found) return fail(401, "This sign-in session is invalid or has expired. Log in again.");
     if (found.user.banned) return fail(403, "This account has been banned.");
     await claimTeamInvites(env, found.user);
-    await env.DB.prepare(
+    await dbPrimary(env).prepare(
       "UPDATE sessions SET expires_at = ? WHERE token_hash = ?")
       .bind(now() + SESSION_DAYS * 86400000, await sha256(token)).run();
     return json(200, { user: publicUser(found.user) },
@@ -1648,7 +1656,7 @@ async function handle(request, env) {
     let devResetUrl = null;
     if (user && !user.banned) {
       const token = randomHex(32);
-      await env.DB.prepare(
+      await dbPrimary(env).prepare(
         "INSERT OR REPLACE INTO resets (token_hash, user_id, expires_at) VALUES (?, ?, ?)")
         .bind(await sha256(token), user.id, now() + 3600000).run();
       const resetUrl = `${originOf(env, url)}/reset?token=${token}`;
@@ -1665,7 +1673,7 @@ async function handle(request, env) {
   if (pathname === "/api/auth/reset" && method === "POST") {
     const body = await readBody(request);
     const tokenHash = await sha256(String(body.token || ""));
-    const record = await env.DB.prepare(
+    const record = await dbPrimary(env).prepare(
       "SELECT user_id, expires_at FROM resets WHERE token_hash = ?")
       .bind(tokenHash).first();
     if (!record || record.expires_at < now())
@@ -1676,10 +1684,10 @@ async function handle(request, env) {
     if (!user) return fail(400, "Account not found.");
     user.passwordHash = await hashPassword(String(body.password));
     await saveUser(env, user);
-    await env.DB.prepare("DELETE FROM resets WHERE token_hash = ?").bind(tokenHash).run();
-    await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id).run();
+    await dbPrimary(env).prepare("DELETE FROM resets WHERE token_hash = ?").bind(tokenHash).run();
+    await dbPrimary(env).prepare("DELETE FROM sessions WHERE user_id = ?").bind(user.id).run();
     await ensureTwoFactorTable(env);
-    await env.DB.prepare("DELETE FROM two_factor_challenges WHERE user_id = ?")
+    await dbPrimary(env).prepare("DELETE FROM two_factor_challenges WHERE user_id = ?")
       .bind(user.id).run();
     await sendSecurityAlert(env, user, "Your SnipLink password was changed",
       "Your SnipLink password was changed",
@@ -1798,7 +1806,7 @@ async function handle(request, env) {
       user.totpEnabledAt = null; user.backupCodes = [];
       await saveUser(env, user);
       await ensureTwoFactorTable(env);
-      await env.DB.prepare("DELETE FROM two_factor_challenges WHERE user_id = ?")
+      await dbPrimary(env).prepare("DELETE FROM two_factor_challenges WHERE user_id = ?")
         .bind(user.id).run();
       await sendSecurityAlert(env, user,
         "Two-factor authentication turned off for SnipLink",
@@ -2265,7 +2273,7 @@ async function handle(request, env) {
         return fail(400, "You can't ban an admin.");
       if (adminUser[2] === "ban") {
         target.banned = true;
-        await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?")
+        await dbPrimary(env).prepare("DELETE FROM sessions WHERE user_id = ?")
           .bind(target.id).run();
       }
       if (adminUser[2] === "unban") target.banned = false;

@@ -46,7 +46,10 @@ function mockD1() {
     }
     throw new Error("mockD1: unsupported SQL: " + sql);
   }
-  return {
+  const db = {
+    // D1 Sessions API: worker pins reads to primary; record the mode.
+    withSession(mode) { db.sessionModes.push(mode); return db; },
+    sessionModes: [],
     prepare(sql) {
       return {
         _params: [],
@@ -57,6 +60,7 @@ function mockD1() {
       };
     },
   };
+  return db;
 }
 const ASSET_FILES = new Set(["/index.html", "/app.js", "/styles.css",
   "/privacy.html", "/terms.html", "/refund.html", "/abuse.html", "/404.html", "/logo.svg", "/robots.txt",
@@ -536,6 +540,9 @@ assert.equal(r.json.pro.prices.monthly.usd, 7);
   assert.equal(r.json.user.email, "mate@example.com");
   assert.match(r.headers.get("set-cookie") || "", /sniplink_session=/);
   ok("/api/me refreshes session cookie");
+  assert.ok(env.DB.sessionModes.length > 0);
+  assert.ok(env.DB.sessionModes.every((m) => m === "first-primary"));
+  ok("all D1 queries pinned to primary (no replica flicker)");
 
   console.log(`\nAll worker tests passed ✓ (${passed} checks)`);
 } catch (err) {

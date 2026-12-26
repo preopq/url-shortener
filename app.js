@@ -54,12 +54,38 @@ const tierBadge = (tier) => `<span class="badge ${tier}">${tier === "pro" ? "⭐
 const lockNote = (tier, what) => `<div class="upsell">🔒 <strong>${what}</strong> ${tier === "pro" ? "is a Pro feature" : "is a Business feature"}.
   <a href="/pricing"><strong>Upgrade to ${tier === "pro" ? "Pro" : "Business"} →</strong></a></div>`;
 
+const LOGGED_IN_HINT = "sniplink-logged-in";
+function setLoggedInHint(on) {
+  try {
+    if (on) localStorage.setItem(LOGGED_IN_HINT, "1");
+    else localStorage.removeItem(LOGGED_IN_HINT);
+  } catch {}
+}
+function hasLoggedInHint() {
+  try { return localStorage.getItem(LOGGED_IN_HINT) === "1"; }
+  catch { return false; }
+}
+async function fetchMe() {
+  try { return (await api("/api/me")).user; } catch { return null; }
+}
 async function loadMe() {
-  try { me = (await api("/api/me")).user; } catch { me = null; }
+  me = await fetchMe();
+  // A lagging read replica can briefly report logged-out right after
+  // sign-in/reload. If we were logged in before, retry before flipping
+  // the nav to logged-out (prevents the flicker).
+  if (!me && hasLoggedInHint()) {
+    for (const delay of [400, 900]) {
+      await new Promise((r) => setTimeout(r, delay));
+      me = await fetchMe();
+      if (me) break;
+    }
+  }
+  setLoggedInHint(!!me);
   renderNav();
 }
 function renderNav() {
   const el = document.getElementById("nav-auth");
+  if (me) setLoggedInHint(true);
   if (me) {
     el.innerHTML = `
       <a href="/dashboard">My links</a>
@@ -69,7 +95,7 @@ function renderNav() {
     document.getElementById("nav-logout").addEventListener("click", async (e) => {
       e.preventDefault();
       await api("/api/auth/logout", { method: "POST" }).catch(() => {});
-      me = null; renderNav(); navigate("/");
+      me = null; setLoggedInHint(false); renderNav(); navigate("/");
     });
   } else {
     el.innerHTML = `<a href="/login">Log in</a>
