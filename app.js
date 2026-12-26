@@ -88,6 +88,9 @@ async function fetchMe() {
   try { return (await api("/api/me")).user; } catch { return null; }
 }
 async function loadMe() {
+  // Instant paint from cached profile; refreshed below.
+  try { const c = JSON.parse(localStorage.getItem("sniplink-me") || "null");
+    if (c && getSessionToken()) { me = c; renderNav(); } } catch {}
   me = await fetchMe();
   // A lagging read replica can briefly report logged-out right after
   // sign-in/reload. If we were logged in before, retry before flipping
@@ -99,7 +102,8 @@ async function loadMe() {
       if (me) break;
     }
   }
-  if (!me) clearSessionToken(); // session gone/expired: drop stale token
+  if (!me) { clearSessionToken(); try { localStorage.removeItem("sniplink-me"); } catch {} }
+  else { try { localStorage.setItem("sniplink-me", JSON.stringify(me)); } catch {} }
   setLoggedInHint(!!me);
   renderNav();
 }
