@@ -483,7 +483,7 @@ function renderNav() {
   if (me) setLoggedInHint(true);
   if (me) {
     el.innerHTML = `
-      <a href="/dashboard">My links</a>
+      <a href="/dashboard">My Links</a>
       <a href="/create">Create Link</a>
       <a href="/tools">Tools</a>
       <a href="/settings">Settings</a>
@@ -1518,7 +1518,7 @@ async function viewDashboard() {
   const bizTag = biz ? "" : tierBadge("business");
   app.innerHTML = `
   <div class="row-between">
-    <h1 class="page">My links</h1>
+    <h1 class="page">My Links</h1>
     ${planBadge(me.plan)}
   </div>
   <p class="hint">Your shortened links. Create new ones on the <a href="/create">Create Link</a> page.</p>
@@ -1668,7 +1668,7 @@ async function viewCreate() {
       e.target.reset();
       const geoBox = document.getElementById("geo-rules");
       if (geoBox) geoBox.innerHTML = "";
-      msg.innerHTML += `<p class="hint"><a href="/dashboard">View in My links →</a></p>`;
+      msg.innerHTML += `<p class="hint"><a href="/dashboard">View in My Links →</a></p>`;
     } catch (err) { msg.innerHTML = errorBox(err.message); }
   });
 
@@ -1682,7 +1682,7 @@ async function viewCreate() {
         `<div>${shortLinkHtml(l.shortUrl)}
          <span class="hint">→ ${esc(l.url)}</span></div>`).join("")}
         ${(data.errors || []).map((e) => `<div class="error">${esc(e.url)}: ${esc(e.error)}</div>`).join("")}</div>`;
-      msg.innerHTML += `<p class="hint"><a href="/dashboard">View in My links →</a></p>`;
+      msg.innerHTML += `<p class="hint"><a href="/dashboard">View in My Links →</a></p>`;
     } catch (err) { msg.innerHTML = errorBox(err.message); }
   });
 }
@@ -1766,7 +1766,7 @@ async function viewTools() {
   if (pro) loadBio();
 }
 
-// Settings: team, custom domains, account security, API access.
+// Settings: team, custom domains, password, account security, API access.
 async function viewSettings() {
   if (!me) { if (hasLoggedInHint() || getSessionToken()) { app.innerHTML = "<p class=\"hint\">Loading settings…</p>"; return; } navigate("/login"); return; }
   const pro = hasPro(), biz = hasBusiness();
@@ -1799,6 +1799,11 @@ async function viewSettings() {
   </section>
 
   <section class="card">
+    <h2>🔐 Password</h2>
+    <div id="password-area"><p class="hint">Loading…</p></div>
+  </section>
+
+  <section class="card">
     <h2>🛡️ Account security</h2>
     <div id="security-area"><p class="hint">Loading…</p></div>
   </section>
@@ -1813,9 +1818,65 @@ async function viewSettings() {
     </div>
     <div id="key-msg"></div>` : lockNote("business", "API access")}
   </section>`;
+  loadPassword();
   loadSecurity();
   loadTeam();
   if (biz) { loadApiKeys(); loadDomains(); }
+}
+
+
+// ---------- password: create (Google-only) / change ----------
+async function loadPassword() {
+  const area = document.getElementById("password-area");
+  if (!area) return;
+  let hasPassword = me && me.hasPassword;
+  if (typeof hasPassword !== "boolean") {
+    try { hasPassword = !!(await api("/api/account/2fa")).hasPassword; }
+    catch (err) { area.innerHTML = errorBox(err.message); return; }
+  }
+  area.innerHTML = `
+    <p class="hint">${hasPassword
+      ? "Change the password you use to sign in with your email. Other signed-in sessions will be signed out."
+      : "You signed up with Google and don't have a password yet. Create one to also sign in with your email and password. Other signed-in sessions will be signed out."}</p>
+    <form id="password-form">
+      ${hasPassword ? `<label for="password-current">Current password</label>
+      <input id="password-current" type="password" autocomplete="current-password" required>` : ""}
+      <label for="password-new">New password</label>
+      <input id="password-new" type="password" autocomplete="new-password"
+        minlength="8" required placeholder="At least 8 characters">
+      <label for="password-confirm">Confirm new password</label>
+      <input id="password-confirm" type="password" autocomplete="new-password"
+        minlength="8" required>
+      <div id="password-msg"></div>
+      <button class="primary" style="margin-top:14px">${hasPassword
+        ? "Change password" : "Create password"}</button>
+    </form>`;
+  document.getElementById("password-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = document.getElementById("password-msg");
+    const newPassword = document.getElementById("password-new").value;
+    if (newPassword.length < 8) {
+      msg.innerHTML = errorBox("Password must be at least 8 characters."); return;
+    }
+    if (newPassword !== document.getElementById("password-confirm").value) {
+      msg.innerHTML = errorBox("New passwords do not match."); return;
+    }
+    try {
+      const data = await api("/api/account/password", { method: "POST", body: {
+        currentPassword: hasPassword
+          ? document.getElementById("password-current").value : undefined,
+        newPassword } });
+      if (me) {
+        me.hasPassword = true;
+        try { localStorage.setItem("sniplink-me", JSON.stringify(me)); } catch {}
+      }
+      await loadPassword();
+      const done = document.getElementById("password-msg");
+      if (done) done.innerHTML = `<p class="success">✅ Password ${data.created
+        ? "created" : "changed"}. Other signed-in sessions were signed out.</p>`;
+      loadSecurity();
+    } catch (err) { msg.innerHTML = errorBox(err.message); }
+  });
 }
 
 // ---------- account security: 2FA + sign-in alerts ----------
@@ -2589,7 +2650,7 @@ function route() {
   }
   document.title = path === "/pricing" ? "Pricing — SnipLink"
     : path === "/features" ? "Features — SnipLink"
-    : path === "/dashboard" ? "My links — SnipLink"
+    : path === "/dashboard" ? "My Links — SnipLink"
     : path === "/create" ? "Create Link — SnipLink"
     : path === "/tools" ? "Tools — SnipLink"
     : path === "/settings" ? "Settings — SnipLink"
@@ -2681,7 +2742,6 @@ async function consumeGoogleSessionFragment() {
     if ((me && me.id) !== before || ["/admin","/dashboard","/create","/tools","/settings","/login"].includes(location.pathname)) route();
   } finally { document.documentElement.classList.remove("booting"); }
 })();
-
 </script>
   <script src="/consent.js?v=20261226r"></script>
 </body>

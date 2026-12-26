@@ -561,6 +561,111 @@ assert.equal(r.json.pro.prices.monthly.usd, 7);
     { headers: { Authorization: `Bearer ${sessionToken}` } });
   assert.equal(r.json.user, null);
   ok("bearer logout invalidates session");
+
+  // ---- account password: change + create (Google-only) ----
+  cookie = "";
+  r = await call("POST", "/api/auth/login",
+    { body: { email: "mate@example.com", password: "password123" } });
+  assert.equal(r.json.user.hasPassword, true);
+  const otherSession = r.json.sessionToken;
+  cookie = "";
+  r = await call("POST", "/api/auth/login",
+    { body: { email: "mate@example.com", password: "password123" } });
+  const currentSession = r.json.sessionToken;
+  r = await call("POST", "/api/account/password",
+    { body: { currentPassword: "wrong-password", newPassword: "brandnewpass1" },
+      headers: { Authorization: `Bearer ${currentSession}` } });
+  assert.equal(r.status, 401); ok("change password wrong current rejected");
+  r = await call("POST", "/api/account/password",
+    { body: { currentPassword: "password123", newPassword: "short" },
+      headers: { Authorization: `Bearer ${currentSession}` } });
+  assert.equal(r.status, 400); ok("change password too short rejected");
+  r = await call("POST", "/api/account/password",
+    { body: { currentPassword: "password123", newPassword: "brandnewpass1" },
+      headers: { Authorization: `Bearer ${currentSession}` } });
+  assert.equal(r.status, 200); assert.equal(r.json.hasPassword, true);
+  assert.equal(r.json.created, false); ok("change password succeeds");
+  cookie = "";
+  r = await call("GET", "/api/me",
+    { headers: { Authorization: `Bearer ${otherSession}` } });
+  assert.equal(r.json.user, null); ok("other session signed out after password change");
+  r = await call("GET", "/api/me",
+    { headers: { Authorization: `Bearer ${currentSession}` } });
+  assert.equal(r.json.user.email, "mate@example.com");
+  ok("current session kept after password change");
+  cookie = "";
+  r = await call("POST", "/api/auth/login",
+    { body: { email: "mate@example.com", password: "password123" } });
+  assert.equal(r.status, 401); ok("old password no longer works");
+  r = await call("POST", "/api/auth/login",
+    { body: { email: "mate@example.com", password: "brandnewpass1" } });
+  assert.equal(r.status, 200); ok("new password works");
+  // API key cannot change password
+  cookie = "";
+  await call("POST", "/api/auth/login",
+    { body: { email: "other@example.com", password: "password123" } });
+  r = await call("POST", "/api/api-keys", { body: {} });
+  assert.equal(r.status, 201);
+  const pwChangeApiKey = r.json.key;
+  cookie = "";
+  r = await call("POST", "/api/account/password",
+    { body: { currentPassword: "password123", newPassword: "brandnewpass1" },
+      headers: { "x-api-key": pwChangeApiKey } });
+  assert.equal(r.status, 403); ok("API key cannot change password");
+  // Google-only user creates a password (stub Google + Resend)
+  env.GOOGLE_CLIENT_ID = "test-client"; env.GOOGLE_CLIENT_SECRET = "test-secret";
+  env.RESEND_API_KEY = "test-resend";
+  const pwMail = [];
+  globalThis.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes("oauth2.googleapis.com/token"))
+      return Response.json({ access_token: "tok" });
+    if (u.includes("googleapis.com/oauth2/v3/userinfo"))
+      return Response.json({ sub: "g-1", email: "googleonly@example.com",
+        email_verified: true, name: "Google Only" });
+    if (u.includes("api.resend.com")) {
+      pwMail.push(JSON.parse(opts.body));
+      return new Response("{}", { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  };
+  try {
+    cookie = "";
+    r = await call("GET", "/api/auth/google");
+    assert.equal(r.status, 302);
+    const state = new URL(r.headers.get("location")).searchParams.get("state");
+    r = await call("GET",
+      `/api/auth/google/callback?code=abc&state=${state}`,
+      { headers: { Cookie: `sniplink_oauth_state=${state}` } });
+    assert.equal(r.status, 302);
+    const gToken = new URLSearchParams(
+      new URL(r.headers.get("location")).hash.slice(1)).get("session");
+    assert.match(gToken, /^[a-f0-9]{64}$/);
+    cookie = "";
+    r = await call("GET", "/api/me",
+      { headers: { Authorization: `Bearer ${gToken}` } });
+    assert.equal(r.json.user.email, "googleonly@example.com");
+    assert.equal(r.json.user.hasPassword, false);
+    ok("Google-only user hasPassword=false");
+    r = await call("POST", "/api/account/password",
+      { body: { newPassword: "createdpass123" },
+        headers: { Authorization: `Bearer ${gToken}` } });
+    assert.equal(r.status, 200); assert.equal(r.json.created, true);
+    assert.equal(r.json.hasPassword, true); ok("Google-only user creates password");
+    assert.ok(pwMail.some((m) => /password was created/i.test(m.subject)),
+      "password-created security email sent");
+    ok("password-created security email");
+  } finally {
+    globalThis.fetch = realFetch;
+    delete env.GOOGLE_CLIENT_ID; delete env.GOOGLE_CLIENT_SECRET;
+    delete env.RESEND_API_KEY;
+  }
+  cookie = "";
+  r = await call("POST", "/api/auth/login",
+    { body: { email: "googleonly@example.com", password: "createdpass123" } });
+  assert.equal(r.status, 200); assert.equal(r.json.user.hasPassword, true);
+  ok("created password can sign in");
+
   assert.ok(env.DB.sessionModes.length > 0);
   assert.ok(env.DB.sessionModes.every((m) => m === "first-primary"));
   ok("all D1 queries pinned to primary (no replica flicker)");

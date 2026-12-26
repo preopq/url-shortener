@@ -418,6 +418,7 @@ function publicUser(user) {
     bioText: user.bioText || null, bioLinks: user.bioLinks || [],
     teamOf: user.teamOf || null,
     twoFactorEnabled: !!user.totpEnabled,
+    hasPassword: !!user.passwordHash,
     lastLogin: user.lastLogin || null,
     workspaceOwnerId: (user.teamOf && user.teamOf.ownerId) || user.id };
 }
@@ -1766,6 +1767,46 @@ async function handle(request, env) {
     if (user.banned) return fail(403, "This account has been banned.");
     return null;
   };
+
+  // ----- account password (create for Google-only / change; session only) -----
+  if (pathname === "/api/account/password" && method === "POST") {
+    const denied = requireUser(); if (denied) return denied;
+    if (request.headers.get("x-api-key"))
+      return fail(403, "Password settings need a browser session, not an API key.");
+    if (rateLimited("password:" + user.id, 10, 3600000))
+      return fail(429, "Too many password requests. Try again later.");
+    const body = await readBody(request).catch(() => ({}));
+    const newPassword = String(body.newPassword || "");
+    if (newPassword.length < 8)
+      return fail(400, "Password must be at least 8 characters.");
+    const hadPassword = !!user.passwordHash;
+    if (hadPassword &&
+        !(await verifyPassword(String(body.currentPassword || ""), user.passwordHash)))
+      return fail(401, "Your current password is incorrect.");
+    user.passwordHash = await hashPassword(newPassword);
+    await saveUser(env, user);
+    // Sign out every other session; keep the current one(s) presented here.
+    const keep = new Set();
+    for (const token of sessionTokens(request)) keep.add(await sha256(token));
+    const sessions = await dbPrimary(env).prepare(
+      "SELECT token_hash, user_id FROM sessions WHERE user_id = ?")
+      .bind(user.id).all();
+    for (const s of sessions.results || [])
+      if (!keep.has(s.token_hash))
+        await dbPrimary(env).prepare("DELETE FROM sessions WHERE token_hash = ?")
+          .bind(s.token_hash).run();
+    await sendSecurityAlert(env, user,
+      hadPassword ? "Your SnipLink password was changed"
+        : "A password was created for your SnipLink account",
+      hadPassword ? "Your SnipLink password was changed"
+        : "A password was created for your account",
+      [hadPassword
+        ? "Your password was just changed in Settings. Other signed-in sessions were signed out."
+        : "A password was just created in Settings, so you can now sign in with your email and password as well as Google. Other signed-in sessions were signed out."],
+      originOf(env, url));
+    return json(200, { ok: true, hasPassword: true, created: !hadPassword,
+      user: publicUser(user) });
+  }
 
   // ----- account security (2FA; browser session only, not API keys) -----
   if (pathname.startsWith("/api/account/2fa")) {

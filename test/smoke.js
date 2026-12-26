@@ -520,6 +520,101 @@ assert.match(checkout.json.error, /not configured/);
       { Authorization: `Bearer ${sessionToken}` });
     assert.equal(bearerMe.json.user, null);
 
+
+    // ---- account password: change + create (Google-only) ----
+    cookie = "";
+    let pw = await call(base, "POST", "/api/auth/login",
+      { email: "free2@example.com", password: "password123" });
+    assert.equal(pw.json.user.hasPassword, true);
+    const otherSession = pw.json.sessionToken;
+    cookie = "";
+    pw = await call(base, "POST", "/api/auth/login",
+      { email: "free2@example.com", password: "password123" });
+    const currentSession = pw.json.sessionToken;
+    pw = await call(base, "POST", "/api/account/password",
+      { currentPassword: "wrong-password", newPassword: "brandnewpass1" },
+      { Authorization: `Bearer ${currentSession}` });
+    assert.equal(pw.status, 401);
+    pw = await call(base, "POST", "/api/account/password",
+      { currentPassword: "password123", newPassword: "short" },
+      { Authorization: `Bearer ${currentSession}` });
+    assert.equal(pw.status, 400);
+    pw = await call(base, "POST", "/api/account/password",
+      { currentPassword: "password123", newPassword: "brandnewpass1" },
+      { Authorization: `Bearer ${currentSession}` });
+    assert.equal(pw.status, 200);
+    assert.equal(pw.json.hasPassword, true);
+    assert.equal(pw.json.created, false);
+    cookie = "";
+    pw = await call(base, "GET", "/api/me", null,
+      { Authorization: `Bearer ${otherSession}` });
+    assert.equal(pw.json.user, null, "other session signed out");
+    pw = await call(base, "GET", "/api/me", null,
+      { Authorization: `Bearer ${currentSession}` });
+    assert.equal(pw.json.user.email, "free2@example.com",
+      "current session kept");
+    cookie = "";
+    pw = await call(base, "POST", "/api/auth/login",
+      { email: "free2@example.com", password: "password123" });
+    assert.equal(pw.status, 401, "old password rejected");
+    pw = await call(base, "POST", "/api/auth/login",
+      { email: "free2@example.com", password: "brandnewpass1" });
+    assert.equal(pw.status, 200, "new password works");
+    // Google-only user creates a password (stub Google + Resend)
+    process.env.GOOGLE_CLIENT_ID = "test-client";
+    process.env.GOOGLE_CLIENT_SECRET = "test-secret";
+    process.env.RESEND_API_KEY = "test-resend";
+    const pwMail = [];
+    globalThis.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.includes("oauth2.googleapis.com/token"))
+        return Response.json({ access_token: "tok" });
+      if (u.includes("googleapis.com/oauth2/v3/userinfo"))
+        return Response.json({ sub: "g-1", email: "googleonly@example.com",
+          email_verified: true, name: "Google Only" });
+      if (u.includes("api.resend.com")) {
+        pwMail.push(JSON.parse(opts.body));
+        return new Response("{}", { status: 200 });
+      }
+      return realFetch(url, opts);
+    };
+    try {
+      cookie = "";
+      pw = await call(base, "GET", "/api/auth/google");
+      assert.equal(pw.status, 302);
+      const state = new URL(pw.headers.get("location")).searchParams.get("state");
+      pw = await call(base, "GET",
+        `/api/auth/google/callback?code=abc&state=${state}`, null,
+        { Cookie: `sniplink_oauth_state=${state}` });
+      assert.equal(pw.status, 302);
+      const gToken = new URLSearchParams(
+        new URL(pw.headers.get("location")).hash.slice(1)).get("session");
+      assert.match(gToken, /^[a-f0-9]{64}$/);
+      cookie = "";
+      pw = await call(base, "GET", "/api/me", null,
+        { Authorization: `Bearer ${gToken}` });
+      assert.equal(pw.json.user.email, "googleonly@example.com");
+      assert.equal(pw.json.user.hasPassword, false);
+      pw = await call(base, "POST", "/api/account/password",
+        { newPassword: "createdpass123" },
+        { Authorization: `Bearer ${gToken}` });
+      assert.equal(pw.status, 200);
+      assert.equal(pw.json.created, true);
+      assert.equal(pw.json.hasPassword, true);
+      assert.ok(pwMail.some((m) => /password was created/i.test(m.subject)),
+        "password-created security email sent");
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.GOOGLE_CLIENT_ID;
+      delete process.env.GOOGLE_CLIENT_SECRET;
+      delete process.env.RESEND_API_KEY;
+    }
+    cookie = "";
+    pw = await call(base, "POST", "/api/auth/login",
+      { email: "googleonly@example.com", password: "createdpass123" });
+    assert.equal(pw.status, 200);
+    assert.equal(pw.json.user.hasPassword, true);
+
     console.log("All smoke tests passed ✓");
   } finally {
     server.close();
