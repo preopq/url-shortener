@@ -11,6 +11,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 function navigate(path) {
+  closeNav();
   history.pushState(null, "", path);
   route();
 }
@@ -108,8 +109,52 @@ async function loadMe() {
   setLoggedInHint(!!me);
   renderNav();
 }
+
+// ---------- mobile sidebar drawer ----------
+// On <=860px the header is logo + hamburger; #nav-links becomes a
+// slide-in drawer (see styles.css). Desktop layout is untouched.
+function setNavOpen(open) {
+  document.body.classList.toggle("nav-open", !!open);
+  const toggle = document.querySelector(".nav-toggle");
+  if (toggle) {
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    toggle.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+  }
+}
+function closeNav() { setNavOpen(false); }
+function initMobileNav() {
+  const toggle = document.querySelector(".nav-toggle");
+  const nav = document.getElementById("nav-links");
+  if (!toggle || !nav || toggle.dataset.navInit) return;
+  toggle.dataset.navInit = "1";
+  toggle.addEventListener("click", () =>
+    setNavOpen(!document.body.classList.contains("nav-open")));
+  const close = document.querySelector(".nav-close");
+  if (close) close.addEventListener("click", closeNav);
+  const overlay = document.querySelector(".nav-overlay");
+  if (overlay) overlay.addEventListener("click", closeNav);
+  // Any link inside the drawer (incl. Log out) closes it; the SPA
+  // click interceptor still handles routing.
+  nav.addEventListener("click", (e) => {
+    if (e.target.closest && e.target.closest("a")) closeNav();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && document.body.classList.contains("nav-open")) {
+      closeNav();
+      toggle.focus();
+    }
+  });
+  window.addEventListener("resize", () => {
+    if (window.innerWidth > 860) closeNav();
+  });
+}
+initMobileNav();
+
 function renderNav() {
   const el = document.getElementById("nav-auth");
+  const drawerUser = document.getElementById("drawer-user");
+  if (drawerUser) drawerUser.innerHTML = me
+    ? `<strong>${esc(me.name)}</strong>${esc(me.email || "")}` : "";
   if (me) setLoggedInHint(true);
   if (me) {
     el.innerHTML = `
