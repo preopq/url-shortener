@@ -1603,6 +1603,14 @@ async function viewCreate() {
       <div id="create-msg"></div>
       <button class="primary" style="margin-top:18px;padding:13px 26px">Shorten link</button>
     </form>
+  </section>
+
+  <section class="card">
+    <h2>⚡ Bulk shorten ${bizTag}</h2>
+    ${biz ? `<textarea id="bulk-urls" rows="4" placeholder="One URL per line (up to 100)"></textarea>
+    <div id="bulk-msg"></div>
+    <button id="bulk-btn" style="margin-top:10px">Shorten all</button>`
+      : lockNote("business", "Bulk shortening")}
   </section>`;
   // Prefill from UTM builder (Tools page) if handed over.
   try {
@@ -1664,29 +1672,31 @@ async function viewCreate() {
     } catch (err) { msg.innerHTML = errorBox(err.message); }
   });
 
+  document.getElementById("bulk-btn")?.addEventListener("click", async () => {
+    const msg = document.getElementById("bulk-msg");
+    const urls = document.getElementById("bulk-urls").value
+      .split("\n").map((s) => s.trim()).filter(Boolean);
+    try {
+      const data = await api("/api/bulk", { method: "POST", body: { urls } });
+      msg.innerHTML = `<div class="result">${data.links.map((l) =>
+        `<div>${shortLinkHtml(l.shortUrl)}
+         <span class="hint">→ ${esc(l.url)}</span></div>`).join("")}
+        ${(data.errors || []).map((e) => `<div class="error">${esc(e.url)}: ${esc(e.error)}</div>`).join("")}</div>`;
+      msg.innerHTML += `<p class="hint"><a href="/dashboard">View in My links →</a></p>`;
+    } catch (err) { msg.innerHTML = errorBox(err.message); }
+  });
 }
 
-// Tools: bulk shorten, UTM builder, link-in-bio.
+// Tools: UTM builder, link-in-bio.
 async function viewTools() {
   if (!me) { if (hasLoggedInHint() || getSessionToken()) { app.innerHTML = "<p class=\"hint\">Loading tools…</p>"; return; } navigate("/login"); return; }
-  const pro = hasPro(), biz = hasBusiness();
-  const lockPro = pro ? "" : "disabled";
-  const lockBiz = biz ? "" : "disabled";
+  const pro = hasPro();
   const proTag = pro ? "" : tierBadge("pro");
-  const bizTag = biz ? "" : tierBadge("business");
   app.innerHTML = `
   <div class="row-between">
     <h1 class="page">Tools</h1>
     ${planBadge(me.plan)}
   </div>
-  <section class="card">
-    <h2>⚡ Bulk shorten ${bizTag}</h2>
-    ${biz ? `<textarea id="bulk-urls" rows="4" placeholder="One URL per line (up to 100)"></textarea>
-    <div id="bulk-msg"></div>
-    <button id="bulk-btn" style="margin-top:10px">Shorten all</button>`
-      : lockNote("business", "Bulk shortening")}
-  </section>
-
   <section class="card">
     <h2>🎯 UTM builder ${proTag}</h2>
     ${pro ? `<p class="hint">Tag a destination URL with campaign parameters, then shorten it.</p>
@@ -1726,19 +1736,6 @@ async function viewTools() {
     </form>` : lockNote("pro", "The link-in-bio page")}
   </section>`;
 
-  document.getElementById("bulk-btn")?.addEventListener("click", async () => {
-    const msg = document.getElementById("bulk-msg");
-    const urls = document.getElementById("bulk-urls").value
-      .split("\n").map((s) => s.trim()).filter(Boolean);
-    try {
-      const data = await api("/api/bulk", { method: "POST", body: { urls } });
-      msg.innerHTML = `<div class="result">${data.links.map((l) =>
-        `<div>${shortLinkHtml(l.shortUrl)}
-         <span class="hint">→ ${esc(l.url)}</span></div>`).join("")}
-        ${(data.errors || []).map((e) => `<div class="error">${esc(e.url)}: ${esc(e.error)}</div>`).join("")}</div>`;
-      msg.innerHTML += `<p class="hint"><a href="/dashboard">View in My links →</a></p>`;
-    } catch (err) { msg.innerHTML = errorBox(err.message); }
-  });
 
   document.getElementById("utm-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
