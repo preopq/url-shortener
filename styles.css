@@ -617,3 +617,12 @@ details summary{min-height:44px}
   .qr{width:150px;height:150px}
   input[autocomplete="one-time-code"]{letter-spacing:4px!important}
 }
+
+/* Short link column: always horizontal, never letter-by-letter */
+.links-table-wrap td:first-child,.links-table-wrap th:first-child{min-width:230px}
+.links-table-wrap .tap-copy{white-space:nowrap}
+.links-table-wrap .tap-copy-text{word-break:normal;overflow-wrap:normal;white-space:nowrap}
+@media(max-width:860px){
+  .links-table-wrap table{min-width:780px}
+  .links-table-wrap td:first-child{min-width:240px}
+}
