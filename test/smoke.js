@@ -11,6 +11,25 @@ process.env.ADMIN_EMAIL = "admin@example.com";
 process.env.ALLOW_DEV_RESET_LINK = "1";
 process.env.ALLOW_DEV_VERIFICATION_CODE = "1";
 process.env.DISABLE_EXTERNAL_SAFETY_CHECKS = "1";
+// Legacy link from before aggregate counters: 4,290 clicks but only the
+// latest 1,000 events stored (the reported stats-cap bug).
+{
+  const events = Array.from({ length: 1000 }, (_, i) => ({
+    at: new Date(Date.now() - 3600000 + i * 1000).toISOString(),
+    country: "NG", region: "Lagos", city: "Ikeja", continent: "AF",
+    destination: "https://example.com/legacy", matchedRule: "default",
+    variant: null, referrer: null, referrerHost: "Direct",
+    utmSource: null, utmMedium: null, utmCampaign: null,
+    device: "Mobile", browser: "Chrome", os: "Android",
+    language: "en", visitor: "v" + (i % 489),
+  }));
+  fs.writeFileSync(process.env.DB_FILE, JSON.stringify({ links: {
+    legacyagg: { alias: "legacyagg", url: "https://example.com/legacy",
+      title: null, tags: [], geoRedirects: [], deviceRedirects: {},
+      clicks: 4290, events, ownerId: null,
+      createdAt: Date.now() - 2 * 86400000, lastClickAt: Date.now() - 3600000 },
+  } }));
+}
 const server = require("../server.js");
 
 
@@ -722,6 +741,56 @@ assert.match(checkout.json.error, /not configured/);
       { confirm: "DELETE", code: totpNow(tfaSecret) },
       { Authorization: `Bearer ${tfaToken}` });
     assert.equal(del.status, 200, "delete with 2FA code succeeds");
+
+    // aggregate counters: breakdowns must not cap at 1,000 stored events
+    cookie = "";
+    await call(base, "POST", "/api/auth/login",
+      { email: "admin@example.com", password: "adminpass123" });
+    const legacy = await call(base, "GET", "/api/admin/links/legacyagg");
+    const ls = legacy.json.stats;
+    assert.equal(ls.clicks, 4290);
+    assert.equal(ls.earlierClicks, 3290);
+    for (const key of ["byCountry", "byRegion", "byCity", "byContinent",
+      "byReferrer", "byUtmSource", "byUtmMedium", "byUtmCampaign",
+      "byDestination", "byMatchedRule", "byVariant", "byDevice",
+      "byBrowser", "byOs"])
+      assert.equal(ls[key].reduce((a, r) => a + r.clicks, 0), 4290,
+        `${key} sums to total clicks`);
+    assert.equal(ls.byReferrer.find((r) => r.value === "Direct").clicks, 1000);
+    assert.ok(ls.byReferrer.some((r) =>
+      r.value.startsWith("Earlier clicks") && r.clicks === 3290));
+    assert.equal(ls.clicksByDay.reduce((a, r) => a + r.clicks, 0), 1000);
+    assert.equal(ls.clicksLast7d, 4290); // link is 2 days old: all clicks in window
+    assert.equal(ls.clicksLast24h, 1000);
+    assert.equal(ls.clicksLast24hIsMinimum, true);
+    assert.equal(ls.uniqueVisitors, 489);
+    assert.equal(ls.uniqueVisitorsIsMinimum, true);
+    // a new click on the legacy link counts into aggregates exactly
+    await call(base, "GET", "/legacyagg", null, { "CF-IPCountry": "NG" });
+    const legacy2 = (await call(base, "GET", "/api/admin/links/legacyagg")).json.stats;
+    assert.equal(legacy2.clicks, 4291);
+    assert.equal(legacy2.earlierClicks, 3290);
+    assert.equal(legacy2.byCountry.reduce((a, r) => a + r.clicks, 0), 4291);
+    assert.equal(legacy2.clicksLast24h, 1001);
+
+    // >1,000 live clicks: aggregates stay exact past the event cap
+    cookie = "";
+    await call(base, "POST", "/api/auth/login",
+      { email: "admin@example.com", password: "adminpass123" });
+    const aggLink = await call(base, "POST", "/api/links",
+      { url: "https://example.com/agg", alias: "aggtest" });
+    assert.equal(aggLink.status, 201);
+    for (let i = 0; i < 1005; i++)
+      await call(base, "GET", "/aggtest", null,
+        { "CF-IPCountry": "NG", Referer: "https://www.google.com/" });
+    const aggStats = (await call(base, "GET", "/api/my/links/aggtest/stats")).json;
+    assert.equal(aggStats.clicks, 1005);
+    assert.equal(aggStats.earlierClicks, 0);
+    assert.equal(aggStats.byCountry[0].clicks, 1005);
+    assert.equal(aggStats.byReferrer[0].clicks, 1005);
+    assert.equal(aggStats.clicksLast24h, 1005);
+    assert.equal(aggStats.clicksLast24hIsMinimum, false);
+    assert.equal(aggStats.recentClicks.length, 50);
 
     console.log("All smoke tests passed ✓");
   } finally {

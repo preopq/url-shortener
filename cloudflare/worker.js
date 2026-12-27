@@ -611,8 +611,83 @@ function parseUserAgent(ua) {
       : /linux/i.test(s) ? "Linux" : "Other",
   };
 }
+
+// ---------- aggregate click counters ----------
+// Breakdowns must not cap at MAX_EVENTS: every click increments per-link
+// aggregate counters (link.agg) that live independently of the capped
+// recent-events list. Events are kept only for the recent-clicks table/CSV.
+// Links created before aggregates existed are backfilled from their stored
+// events; clicks older than the stored events cannot be attributed honestly,
+// so they are kept as agg.base and shown in every breakdown under
+// EARLIER_LABEL, making each breakdown sum exactly to total clicks.
+const EARLIER_LABEL = "Earlier clicks (before detailed tracking)";
+const MAX_AGG_VISITORS = 50000; // hashed visitor ids kept per link
+const AGG_FIELDS = [
+  ["byCountry", "country"], ["byRegion", "region"], ["byCity", "city"],
+  ["byContinent", "continent"], ["byReferrer", "referrerHost"],
+  ["byUtmSource", "utmSource"], ["byUtmMedium", "utmMedium"],
+  ["byUtmCampaign", "utmCampaign"], ["byDestination", "destination"],
+  ["byMatchedRule", "matchedRule"], ["byVariant", "variant"],
+  ["byDevice", "device"], ["byBrowser", "browser"], ["byOs", "os"],
+];
+function emptyAgg() {
+  const agg = { v: 1, total: 0, base: 0, byDay: {}, byHour: {},
+    visitors: {}, visitorCount: 0, visitorsTruncated: false };
+  for (const [name] of AGG_FIELDS) agg[name] = {};
+  return agg;
+}
+function aggInc(map, key) {
+  const k = String(key || "Unknown");
+  const next = (Object.prototype.hasOwnProperty.call(map, k) ? map[k] : 0) + 1;
+  // defineProperty so keys like "__proto__" become plain own properties.
+  Object.defineProperty(map, k,
+    { value: next, enumerable: true, writable: true, configurable: true });
+}
+function aggAdd(agg, e) {
+  agg.total++;
+  for (const [name, field] of AGG_FIELDS) aggInc(agg[name], e[field]);
+  const t = new Date(e.at).getTime();
+  if (Number.isFinite(t)) {
+    aggInc(agg.byDay, String(e.at).slice(0, 10));
+    const hour = Math.floor(t / 3600000) * 3600000;
+    if (!Object.prototype.hasOwnProperty.call(agg.byHour, hour)) {
+      // Hourly buckets only feed the 24h/7d windows: keep the last 8 days.
+      const cutoff = hour - 8 * 86400000;
+      for (const k of Object.keys(agg.byHour))
+        if (Number(k) < cutoff) delete agg.byHour[k];
+    }
+    aggInc(agg.byHour, hour);
+  }
+  if (e.visitor && !Object.prototype.hasOwnProperty.call(agg.visitors, e.visitor)) {
+    if (agg.visitorCount < MAX_AGG_VISITORS) {
+      Object.defineProperty(agg.visitors, e.visitor,
+        { value: 1, enumerable: true, writable: true, configurable: true });
+      agg.visitorCount++;
+    } else agg.visitorsTruncated = true;
+  }
+}
+function ensureAgg(link) {
+  if (link.agg && link.agg.v === 1 && link.agg.byDay && link.agg.byHour) {
+    for (const [name] of AGG_FIELDS) link.agg[name] = link.agg[name] || {};
+    link.agg.visitors = link.agg.visitors || {};
+    if (typeof link.agg.visitorCount !== "number")
+      link.agg.visitorCount = Object.keys(link.agg.visitors).length;
+    // Self-heal: clicks recorded without aggregates (e.g. by older code
+    // during a rollout) fold into the unattributed earlier bucket.
+    const gap = (link.clicks || 0) - (link.agg.total + link.agg.base);
+    if (gap > 0) link.agg.base += gap;
+    return link.agg;
+  }
+  const agg = emptyAgg();
+  const events = link.events || [];
+  for (const e of events) aggAdd(agg, e);
+  // Clicks with no stored event (capped/pruned before aggregates existed).
+  agg.base = Math.max(0, (link.clicks || 0) - events.length);
+  link.agg = agg;
+  return agg;
+}
+
 async function recordClick(env, request, url, link, geo, destination) {
-  link.clicks = (link.clicks || 0) + 1;
   link.lastClickAt = now();
   const referrer = String(request.headers.get("referer") ||
     request.headers.get("referrer") || "").slice(0, 500);
@@ -620,7 +695,7 @@ async function recordClick(env, request, url, link, geo, destination) {
   try { if (referrer) referrerHost = new URL(referrer).hostname; } catch { /* Direct */ }
   const ip = clientIp(request);
   link.events = link.events || [];
-  link.events.push({
+  const event = {
     at: new Date().toISOString(),
     country: geo.country || "Unknown", region: geo.region || null,
     city: geo.city || null, continent: geo.continent || null,
@@ -634,7 +709,11 @@ async function recordClick(env, request, url, link, geo, destination) {
     ...parseUserAgent(request.headers.get("user-agent")),
     language: String(request.headers.get("accept-language") || "").split(",")[0] || null,
     visitor: ip ? (await sha256(cfg(env).ipSalt + ip)).slice(0, 16) : null,
-  });
+  };
+  ensureAgg(link); // backfill from stored events before counting this click
+  link.clicks = (link.clicks || 0) + 1;
+  aggAdd(link.agg, event);
+  link.events.push(event);
   const cutoff = now() - EVENT_RETENTION_MS;
   link.events = link.events.filter((e) => new Date(e.at).getTime() >= cutoff);
   if (link.events.length > MAX_EVENTS)
@@ -643,54 +722,72 @@ async function recordClick(env, request, url, link, geo, destination) {
 }
 function summarise(link, full) {
   const events = link.events || [];
+  const agg = ensureAgg(link);
+  const totalClicks = Math.max(link.clicks || 0, agg.total + agg.base);
   const base = { alias: link.alias, url: link.url, title: link.title || null,
-    clicks: link.clicks || 0, createdAt: link.createdAt || null,
+    clicks: totalClicks, createdAt: link.createdAt || null,
     lastClickAt: link.lastClickAt || null };
   if (!full) return { ...base, premiumRequiredFor: "detailed analytics",
     planRequiredFor: "detailed analytics", requiredPlan: "pro" };
-  const countBy = (key) => {
-    const counts = {};
-    for (const e of events) {
-      const value = e[key] || "Unknown";
-      counts[value] = (counts[value] || 0) + 1;
-    }
+  const rows = (map) => {
+    const counts = { ...(map || {}) };
+    if (agg.base > 0) counts[EARLIER_LABEL] = (counts[EARLIER_LABEL] || 0) + agg.base;
     return Object.entries(counts).map(([value, clicks]) => ({ value, clicks }))
       .sort((a, b) => b.clicks - a.clicks);
   };
-  const byDay = {};
-  for (const e of events) {
-    const day = String(e.at).slice(0, 10);
-    byDay[day] = (byDay[day] || 0) + 1;
-  }
-  const now = Date.now();
+  const nowMs = Date.now();
   const hourMs = 3600000;
-  const startHour = Math.floor(now / hourMs) * hourMs - 23 * hourMs;
-  const hourly = Array.from({ length: 24 }, (_, i) => ({ t: startHour + i * hourMs, clicks: 0 }));
-  let clicksLast24h = 0, clicksLast7d = 0;
-  for (const e of events) {
-    const t = new Date(e.at).getTime();
-    if (!Number.isFinite(t)) continue;
-    if (t >= now - 24 * hourMs) clicksLast24h++;
-    if (t >= now - 7 * 24 * hourMs) clicksLast7d++;
-    const idx = Math.floor((t - startHour) / hourMs);
-    if (idx >= 0 && idx < 24) hourly[idx].clicks++;
-  }
+  const startHour = Math.floor(nowMs / hourMs) * hourMs - 23 * hourMs;
+  const hourly = Array.from({ length: 24 }, (_, i) => {
+    const t = startHour + i * hourMs;
+    return { t, clicks: agg.byHour[t] || 0 };
+  });
+  // Window counts from hourly buckets (hour granularity). Earlier clicks
+  // (agg.base) have no timestamps: they only count towards a window when
+  // the link itself is younger than that window (then every click is
+  // necessarily inside it); otherwise the window count is a minimum when
+  // the oldest stored event is still inside the window.
+  const createdMs = Number(link.createdAt) || null;
+  const oldestEventMs = events.length
+    ? new Date(events[0].at).getTime() : null;
+  const windowCount = (windowMs) => {
+    const from = Math.floor((nowMs - windowMs) / hourMs) * hourMs;
+    let n = 0;
+    for (const [k, v] of Object.entries(agg.byHour))
+      if (Number(k) >= from) n += v;
+    let isMinimum = false;
+    if (agg.base > 0) {
+      if (createdMs && createdMs >= nowMs - windowMs) n = totalClicks;
+      else if (!oldestEventMs || oldestEventMs >= nowMs - windowMs)
+        isMinimum = true;
+    }
+    return { n: Math.min(n, totalClicks), isMinimum };
+  };
+  const last24h = windowCount(24 * hourMs);
+  const last7d = windowCount(7 * 24 * hourMs);
   return { ...base,
-    uniqueVisitors: new Set(events.map((e) => e.visitor).filter(Boolean)).size,
+    uniqueVisitors: agg.visitorCount,
+    uniqueVisitorsIsMinimum: agg.base > 0 || !!agg.visitorsTruncated,
+    earlierClicks: agg.base,
     geoRedirects: link.geoRedirects || [],
-    byCountry: countBy("country"), byRegion: countBy("region"),
-    byCity: countBy("city"), byReferrer: countBy("referrerHost"),
-    byUtmSource: countBy("utmSource"), byUtmCampaign: countBy("utmCampaign"),
-    byDestination: countBy("destination"), byMatchedRule: countBy("matchedRule"),
-    byVariant: countBy("variant"), deviceRedirects: link.deviceRedirects || {},
+    byCountry: rows(agg.byCountry), byRegion: rows(agg.byRegion),
+    byCity: rows(agg.byCity), byReferrer: rows(agg.byReferrer),
+    byUtmSource: rows(agg.byUtmSource), byUtmMedium: rows(agg.byUtmMedium),
+    byUtmCampaign: rows(agg.byUtmCampaign),
+    byDestination: rows(agg.byDestination),
+    byMatchedRule: rows(agg.byMatchedRule),
+    byVariant: rows(agg.byVariant), deviceRedirects: link.deviceRedirects || {},
     abVariantUrl: link.abVariantUrl || null, abWeight: link.abWeight ?? null,
     health: link.health || null,
-    byDevice: countBy("device"), byBrowser: countBy("browser"),
-    byOs: countBy("os"),
-    clicksByDay: Object.entries(byDay).map(([day, clicks]) => ({ day, clicks }))
+    byDevice: rows(agg.byDevice), byBrowser: rows(agg.byBrowser),
+    byOs: rows(agg.byOs),
+    clicksByDay: Object.entries(agg.byDay)
+      .map(([day, clicks]) => ({ day, clicks }))
       .sort((a, b) => a.day.localeCompare(b.day)),
-    hourly, clicksLast24h, clicksLast7d,
-    byContinent: countBy("continent"),
+    hourly, clicksLast24h: last24h.n, clicksLast7d: last7d.n,
+    clicksLast24hIsMinimum: last24h.isMinimum,
+    clicksLast7dIsMinimum: last7d.isMinimum,
+    byContinent: rows(agg.byContinent),
     recentClicks: events.slice(-50).reverse(),
   };
 }
@@ -1319,10 +1416,13 @@ async function runScheduledChecks(env) {
   const usersById = Object.fromEntries((await allUsers(env)).map((u) => [u.id, u]));
   let checked = 0, broken = 0, alerted = 0, pruned = 0;
   for (const link of links) {
+    const hadAgg = !!(link.agg && link.agg.v === 1);
+    ensureAgg(link); // backfill aggregates before pruning stored events
     const before = (link.events || []).length;
     const cutoff = now() - EVENT_RETENTION_MS;
     link.events = (link.events || []).filter((e) => new Date(e.at).getTime() >= cutoff);
-    if (link.events.length !== before) { pruned++; await saveLink(env, link); }
+    if (link.events.length !== before) pruned++;
+    if (link.events.length !== before || !hadAgg) await saveLink(env, link);
     const owner = link.ownerId ? usersById[link.ownerId] : null;
     if (!owner || !hasPlan(owner, "pro") || link.banned) continue;
     checked++;

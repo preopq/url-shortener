@@ -963,7 +963,8 @@ function worldMap(byCountry, total) {
   const py = (lat) => (82 - lat) / 140 * H;
   const land = WORLD_POLYS.map((poly) =>
     `<polygon points="${poly.map(([lon, lat]) => `${px(lon).toFixed(1)},${py(lat).toFixed(1)}`).join(" ")}" class="map-land"/>`).join("");
-  const max = Math.max(1, ...(byCountry || []).map((r) => r.clicks));
+  const max = Math.max(1, ...(byCountry || [])
+    .filter((r) => COUNTRY_CENTROIDS[r.value]).map((r) => r.clicks));
   const bubbles = (byCountry || []).filter((r) => COUNTRY_CENTROIDS[r.value]).map((r) => {
     const [lat, lon] = COUNTRY_CENTROIDS[r.value];
     const radius = 5 + 13 * Math.sqrt(r.clicks / max);
@@ -1036,8 +1037,9 @@ function statsSummaryText(s, range) {
     .map((r) => `${fmt ? fmt(r.value) : r.value} (${r.clicks})`).join(", ") || "—";
   return [
     `📊 SnipLink stats${s.alias ? " for /" + s.alias : ""}`,
-    `Total clicks: ${s.clicks || 0} · Last 24h: ${s.clicksLast24h ?? 0} · Last 7 days: ${s.clicksLast7d ?? 0}`,
-    `Unique visitors: ${s.uniqueVisitors ?? 0}`,
+    `Total clicks: ${s.clicks || 0} · Last 24h: ${s.clicksLast24hIsMinimum ? "≥" : ""}${s.clicksLast24h ?? 0} · Last 7 days: ${s.clicksLast7dIsMinimum ? "≥" : ""}${s.clicksLast7d ?? 0}`,
+    `Unique visitors: ${s.uniqueVisitorsIsMinimum ? "≥" : ""}${s.uniqueVisitors ?? 0}`,
+    s.earlierClicks ? `Includes ${s.earlierClicks} earlier clicks from before detailed tracking.` : "",
     `Top countries: ${top(s.byCountry, countryLabel)}`,
     `Top referrers: ${top(s.byReferrer)}`,
     `Devices: ${top(s.byDevice)}`,
@@ -1059,6 +1061,11 @@ function hydrateAdvancedStats(id) {
   const tracked = (s.byCountry || []).reduce((a, r) => a + r.clicks, 0) || total;
   const updated = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const inRange = rangeClicks(s, range);
+  const inRangeIsMinimum = (range === "24h" && s.clicksLast24hIsMinimum) ||
+    (range === "7d" && s.clicksLast7dIsMinimum);
+  const earlierNote = s.earlierClicks
+    ? ` · includes ${s.earlierClicks} earlier clicks from before detailed tracking, shown as “Earlier clicks…” in the breakdowns below${s.uniqueVisitorsIsMinimum ? "; unique visitors is a minimum" : ""}`
+    : "";
   const rangeLabel = { "24h": "last 24 hours", "7d": "last 7 days", "30d": "last 30 days", all: "all time" }[range];
   const mainChart = range === "24h" && st.chart === "area"
     ? areaChart(s.hourly)
@@ -1081,8 +1088,8 @@ function hydrateAdvancedStats(id) {
     `<button type="button" class="range-btn${range === r ? " active" : ""}" data-range="${r}" aria-pressed="${range === r}">${label}</button>`;
   root.innerHTML = `
     <div class="adv-head">
-      <div><div class="adv-title"><strong data-count="${inRange}">0</strong> tracked visits in the ${rangeLabel}.</div>
-      <div class="hint">Last update at ${updated} · ${total} total clicks · ${s.clicksLast7d ?? 0} in the last 7 days · breakdowns below are all-time — tap a referrer, device or country to filter recent clicks</div></div>
+      <div><div class="adv-title">${inRangeIsMinimum ? "≥" : ""}<strong data-count="${inRange}">0</strong> tracked visits in the ${rangeLabel}.</div>
+      <div class="hint">Last update at ${updated} · ${total} total clicks · ${s.clicksLast7dIsMinimum ? "≥" : ""}${s.clicksLast7d ?? 0} in the last 7 days · breakdowns below are all-time${earlierNote} — tap a referrer, device or country to filter recent clicks</div></div>
       <span class="badge pro">Live analytics</span>
     </div>
     <div class="adv-toolbar" role="group" aria-label="Statistics controls">
@@ -1101,9 +1108,9 @@ function hydrateAdvancedStats(id) {
       <button type="button" class="small" data-clear-all>Clear all</button></div>` : ""}
     <div class="stats-grid adv-kpis">
       <div class="stat"><div class="num" data-count="${total}">0</div><div class="lbl">Total clicks</div></div>
-      <div class="stat"><div class="num" data-count="${s.uniqueVisitors ?? 0}">0</div><div class="lbl">Unique visitors</div></div>
-      <div class="stat"><div class="num" data-count="${(s.byCountry || []).filter((r) => r.value !== "Unknown").length}">0</div><div class="lbl">Countries</div></div>
-      <div class="stat"><div class="num" data-count="${(s.byReferrer || []).length}">0</div><div class="lbl">Referrers</div></div>
+      <div class="stat"><div class="num">${s.uniqueVisitorsIsMinimum ? "≥" : ""}<span data-count="${s.uniqueVisitors ?? 0}">0</span></div><div class="lbl">Unique visitors</div></div>
+      <div class="stat"><div class="num" data-count="${(s.byCountry || []).filter((r) => r.value !== "Unknown" && !r.value.startsWith("Earlier clicks")).length}">0</div><div class="lbl">Countries</div></div>
+      <div class="stat"><div class="num" data-count="${(s.byReferrer || []).filter((r) => !r.value.startsWith("Earlier clicks")).length}">0</div><div class="lbl">Referrers</div></div>
       <div class="stat"><div class="num">${s.lastClickAt ? new Date(s.lastClickAt).toLocaleDateString() : "—"}</div><div class="lbl">Last click</div></div>
     </div>
     <section class="adv-panel"><h3>Clicks · ${rangeLabel}</h3>${mainChart}</section>

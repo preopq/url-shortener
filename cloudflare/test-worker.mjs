@@ -60,6 +60,7 @@ function mockD1() {
       };
     },
   };
+  db.tables = tables; // exposed for seeding legacy rows in tests
   return db;
 }
 const ASSET_FILES = new Set(["/index.html", "/app.js", "/styles.css",
@@ -772,6 +773,94 @@ cookie = "";
     { body: { confirm: "DELETE", code: totpNow(tfaSecret) },
       headers: { Authorization: `Bearer ${tfaToken}` } });
   assert.equal(r.status, 200); ok("delete with 2FA code succeeds");
+
+  // aggregate counters: legacy link, 4,290 clicks / 1,000 stored events
+  {
+    const freeUser = [...env.DB.tables.users.values()]
+      .map((row) => JSON.parse(row.data))
+      .find((u) => u.email === "free@example.com");
+    const ownedRow = [...env.DB.tables.links.values()]
+      .find((row) => JSON.parse(row.data).ownerId === freeUser.id);
+    const legacy = JSON.parse(ownedRow.data);
+    legacy.alias = "legacyagg";
+    legacy.url = "https://example.com/legacy";
+    legacy.geoRedirects = []; legacy.deviceRedirects = {};
+    legacy.abVariantUrl = null;
+    legacy.clicks = 4290;
+    legacy.createdAt = Date.now() - 2 * 86400000;
+    legacy.lastClickAt = Date.now() - 3600000;
+    delete legacy.agg;
+    legacy.events = Array.from({ length: 1000 }, (_, i) => ({
+      at: new Date(Date.now() - 3600000 + i * 1000).toISOString(),
+      country: "NG", region: "Lagos", city: "Ikeja", continent: "AF",
+      destination: "https://example.com/legacy", matchedRule: "default",
+      variant: null, referrer: null, referrerHost: "Direct",
+      utmSource: null, utmMedium: null, utmCampaign: null,
+      device: "Mobile", browser: "Chrome", os: "Android",
+      language: "en", visitor: "v" + (i % 489),
+    }));
+    env.DB.tables.links.set("legacyagg",
+      { alias: "legacyagg", owner_id: legacy.ownerId, data: JSON.stringify(legacy) });
+  }
+  cookie = "";
+  r = await call("POST", "/api/auth/login",
+    { body: { email: "free@example.com", password: "newpassword456" } });
+  assert.equal(r.status, 200);
+  r = await call("GET", "/api/my/links/legacyagg/stats");
+  assert.equal(r.json.clicks, 4290);
+  assert.equal(r.json.earlierClicks, 3290);
+  for (const key of ["byCountry", "byRegion", "byCity", "byContinent",
+    "byReferrer", "byUtmSource", "byUtmMedium", "byUtmCampaign",
+    "byDestination", "byMatchedRule", "byVariant", "byDevice",
+    "byBrowser", "byOs"])
+    assert.equal(r.json[key].reduce((a, x) => a + x.clicks, 0), 4290,
+      `${key} sums to total clicks`);
+  assert.equal(r.json.byReferrer.find((x) => x.value === "Direct").clicks, 1000);
+  assert.ok(r.json.byReferrer.some((x) =>
+    x.value.startsWith("Earlier clicks") && x.clicks === 3290));
+  assert.equal(r.json.clicksByDay.reduce((a, x) => a + x.clicks, 0), 1000);
+  assert.equal(r.json.clicksLast7d, 4290);
+  assert.equal(r.json.clicksLast24h, 1000);
+  assert.equal(r.json.clicksLast24hIsMinimum, true);
+  assert.equal(r.json.uniqueVisitors, 489);
+  assert.equal(r.json.uniqueVisitorsIsMinimum, true);
+  ok("legacy stats backfill: breakdowns sum to 4,290, earlier bucket honest");
+  await call("GET", "/legacyagg", { cf: { country: "NG", continent: "AF" } });
+  r = await call("GET", "/api/my/links/legacyagg/stats");
+  assert.equal(r.json.clicks, 4291);
+  assert.equal(r.json.earlierClicks, 3290);
+  assert.equal(r.json.byCountry.reduce((a, x) => a + x.clicks, 0), 4291);
+  assert.equal(r.json.clicksLast24h, 1001);
+  ok("new click on legacy link counted in aggregates");
+  // clicks recorded without aggregates fold into the earlier bucket
+  {
+    const row = env.DB.tables.links.get("legacyagg");
+    const data = JSON.parse(row.data);
+    data.clicks += 10;
+    row.data = JSON.stringify(data);
+  }
+  r = await call("GET", "/api/my/links/legacyagg/stats");
+  assert.equal(r.json.clicks, 4301);
+  assert.equal(r.json.earlierClicks, 3300);
+  assert.equal(r.json.byCountry.reduce((a, x) => a + x.clicks, 0), 4301);
+  ok("unattributed click gap reconciles into earlier bucket");
+
+  // >1,000 live clicks: aggregates stay exact past the event cap
+  r = await call("POST", "/api/links",
+    { body: { url: "https://example.com/agg", alias: "aggtest" } });
+  assert.equal(r.status, 201);
+  for (let i = 0; i < 1005; i++)
+    await call("GET", "/aggtest", { cf: { country: "NG", continent: "AF" },
+      headers: { Referer: "https://www.google.com/" } });
+  r = await call("GET", "/api/my/links/aggtest/stats");
+  assert.equal(r.json.clicks, 1005);
+  assert.equal(r.json.earlierClicks, 0);
+  assert.equal(r.json.byCountry[0].clicks, 1005);
+  assert.equal(r.json.byReferrer[0].clicks, 1005);
+  assert.equal(r.json.clicksLast24h, 1005);
+  assert.equal(r.json.clicksLast24hIsMinimum, false);
+  assert.equal(r.json.recentClicks.length, 50);
+  ok("stats exact past 1,000-event cap (1,005 clicks)");
 
   assert.ok(env.DB.sessionModes.length > 0);
   assert.ok(env.DB.sessionModes.every((m) => m === "first-primary"));
