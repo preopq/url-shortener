@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-<url><loc>https://blog.sniplink.xyz/</loc><lastmod>2026-12-31</lastmod></url>
+<url><loc>https://blog.sniplink.xyz/</loc><lastmod>2027-01-01</lastmod></url>
 <url><loc>https://blog.sniplink.xyz/what-is-a-url-shortener</loc><lastmod>2026-12-25</lastmod></url>
 <url><loc>https://blog.sniplink.xyz/how-to-shorten-a-link</loc><lastmod>2026-12-25</lastmod></url>
 <url><loc>https://blog.sniplink.xyz/branded-short-links-trust</loc><lastmod>2026-12-25</lastmod></url>
@@ -25,4 +25,6 @@
 <url><loc>https://blog.sniplink.xyz/custom-short-link-aliases-guide</loc><lastmod>2026-12-30</lastmod></url>
 <url><loc>https://blog.sniplink.xyz/editable-short-links-change-destination</loc><lastmod>2026-12-31</lastmod></url>
 <url><loc>https://blog.sniplink.xyz/short-links-for-youtube-creators</loc><lastmod>2026-12-31</lastmod></url>
+<url><loc>https://blog.sniplink.xyz/read-link-analytics-countries-devices-referrers</loc><lastmod>2027-01-01</lastmod></url>
+<url><loc>https://blog.sniplink.xyz/short-links-qr-codes-for-events</loc><lastmod>2027-01-01</lastmod></url>
 </urlset>
